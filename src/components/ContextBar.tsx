@@ -1,8 +1,16 @@
 import React from 'react';
 import {
   AlignCenter,
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceAround,
   AlignLeft,
   AlignRight,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceAround,
   ArrowDownToLine,
   ArrowUpToLine,
   Bold,
@@ -17,6 +25,8 @@ import type {
   ToolStyle,
   ToolType,
 } from '../types/pdf';
+import type { AlignDirection } from '../utils/pdfOps';
+import type { TranslationDict } from '../i18n/translations';
 
 const INK_COLORS = ['#111318', '#2563EB', '#DC2626', '#16A34A', '#D97706', '#7C3AED', '#FFFFFF'];
 const HIGHLIGHT_COLORS = ['#FACC15', '#4ADE80', '#60A5FA', '#F472B6', '#FB923C'];
@@ -26,23 +36,31 @@ const FONT_SIZES = [9, 10, 11, 12, 14, 16, 18, 22, 28, 36];
 interface ContextBarProps {
   activeTool: ToolType;
   selected: Annotation | null;
+  selectedCount?: number;
   style: ToolStyle;
   onStyleChange: (patch: Partial<ToolStyle>) => void;
   onUpdateSelected: (patch: Partial<Annotation>) => void;
+  onAlign?: (dir: AlignDirection) => void;
+  onDistribute?: (axis: 'h' | 'v') => void;
   onReorderLayer: (dir: 'front' | 'back') => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
+  t?: TranslationDict;
 }
 
 export const ContextBar: React.FC<ContextBarProps> = ({
   activeTool,
   selected,
+  selectedCount = selected ? 1 : 0,
   style,
   onStyleChange,
   onUpdateSelected,
+  onAlign,
+  onDistribute,
   onReorderLayer,
   onDuplicateSelected,
   onDeleteSelected,
+  t,
 }) => {
   const mode = selected ? selected.type : activeTool;
 
@@ -50,7 +68,7 @@ export const ContextBar: React.FC<ContextBarProps> = ({
     if (mode === 'editText') {
       return (
         <div className="h-10 px-4 bg-[#EFF6FF] dark:bg-[#172554]/50 border-b border-[#BFDBFE] dark:border-[#1E3A8A] flex items-center text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] shrink-0 z-10">
-          Click any highlighted line on the page to edit it
+          {t?.editTextHint ?? 'Click any highlighted line on the page to edit it'}
         </div>
       );
     }
@@ -60,11 +78,12 @@ export const ContextBar: React.FC<ContextBarProps> = ({
   const showTextControls = mode === 'text';
   const showHighlightColors = mode === 'highlight';
   const showStrokeColors =
-    mode === 'draw' || mode === 'rect' || mode === 'ellipse' || mode === 'line' || mode === 'arrow' || mode === 'text' || mode === 'stamp';
+    mode === 'draw' || mode === 'rect' || mode === 'ellipse' || mode === 'line' || mode === 'arrow' || mode === 'text' || mode === 'stamp' || mode === 'checkbox';
   const showStrokeWidth =
     mode === 'draw' || mode === 'highlight' || mode === 'rect' || mode === 'ellipse' || mode === 'line' || mode === 'arrow';
   const showFill = mode === 'rect' || mode === 'ellipse' || mode === 'whiteout' || mode === 'redact';
   const showStampPicker = mode === 'stamp';
+  const showCheckboxControls = mode === 'checkbox';
   const showOpacity = Boolean(selected) || mode === 'draw' || mode === 'highlight' || mode === 'rect' || mode === 'ellipse';
 
   const currentColor = selected
@@ -102,6 +121,8 @@ export const ContextBar: React.FC<ContextBarProps> = ({
     if (!selected) return;
     if (selected.type === 'text' || selected.type === 'stamp') {
       onUpdateSelected({ color: hex });
+    } else if (selected.type === 'checkbox') {
+      onUpdateSelected({ color: hex, borderColor: hex });
     } else if (selected.type === 'whiteout' || selected.type === 'redact') {
       onUpdateSelected({ fillColor: hex });
     } else if (
@@ -409,13 +430,96 @@ export const ContextBar: React.FC<ContextBarProps> = ({
         </>
       )}
 
+      {showCheckboxControls && selected && selected.type === 'checkbox' && (
+        <>
+          <span className="h-5 w-px bg-[#E2E4E9] dark:bg-[#1E2536] shrink-0" aria-hidden="true" />
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onUpdateSelected({ checked: !selected.checked })}
+              className={`px-2 h-6 rounded text-xs font-medium border cursor-pointer ${
+                selected.checked
+                  ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-[#172554]/60 text-[#2563EB] dark:text-[#60A5FA]'
+                  : 'border-[#E2E4E9] dark:border-[#242C40] text-[#4B5563] dark:text-[#94A3B8]'
+              }`}
+            >
+              {selected.checked ? (t?.checked ?? 'Checked') : (t?.unchecked ?? 'Unchecked')}
+            </button>
+            {(['check', 'cross', 'dot'] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => onUpdateSelected({ variant: v })}
+                className={`px-2 h-6 rounded text-xs font-medium border capitalize cursor-pointer ${
+                  selected.variant === v
+                    ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-[#172554]/60 text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'border-[#E2E4E9] dark:border-[#242C40] text-[#4B5563] dark:text-[#94A3B8]'
+                }`}
+              >
+                {v === 'check' ? '✓' : v === 'cross' ? '✕' : '●'}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
       {selected && (
         <div className="ml-auto flex items-center gap-0.5 pl-2 shrink-0">
+          {selectedCount > 1 && (
+            <span className="text-xs font-mono tabular-nums font-medium text-[#2563EB] dark:text-[#60A5FA] mr-2 whitespace-nowrap">
+              {t ? t.selectedCount(selectedCount) : `${selectedCount} selected`}
+            </span>
+          )}
+          {onAlign && (
+            <div className="flex items-center gap-0.5 mr-1 pr-1 border-r border-[#E2E4E9] dark:border-[#1E2536]">
+              {([
+                ['left', AlignStartVertical, t?.alignLeft ?? 'Align left'],
+                ['centerH', AlignCenterHorizontal, t?.alignCenterH ?? 'Align center'],
+                ['right', AlignEndVertical, t?.alignRight ?? 'Align right'],
+                ['top', AlignStartHorizontal, t?.alignTop ?? 'Align top'],
+                ['middleV', AlignCenterVertical, t?.alignMiddleV ?? 'Align middle'],
+                ['bottom', AlignEndHorizontal, t?.alignBottom ?? 'Align bottom'],
+              ] as const).map(([dir, Icon, label]) => (
+                <button
+                  key={dir}
+                  type="button"
+                  onClick={() => onAlign(dir)}
+                  aria-label={label}
+                  title={label}
+                  className="h-7 w-7 rounded-md flex items-center justify-center text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              ))}
+              {selectedCount >= 3 && onDistribute && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onDistribute('h')}
+                    aria-label={t?.distributeH ?? 'Distribute horizontally'}
+                    title={t?.distributeH ?? 'Distribute horizontally'}
+                    className="h-7 w-7 rounded-md flex items-center justify-center text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
+                  >
+                    <AlignHorizontalSpaceAround className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDistribute('v')}
+                    aria-label={t?.distributeV ?? 'Distribute vertically'}
+                    title={t?.distributeV ?? 'Distribute vertically'}
+                    className="h-7 w-7 rounded-md flex items-center justify-center text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
+                  >
+                    <AlignVerticalSpaceAround className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => onReorderLayer('front')}
-            aria-label="Bring to front"
-            title="Bring forward"
+            aria-label={t?.bringForward ?? 'Bring forward'}
+            title={t?.bringForward ?? 'Bring forward'}
             className="h-7 w-7 rounded-md flex items-center justify-center text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
           >
             <ArrowUpToLine className="w-3.5 h-3.5" />
@@ -423,8 +527,8 @@ export const ContextBar: React.FC<ContextBarProps> = ({
           <button
             type="button"
             onClick={() => onReorderLayer('back')}
-            aria-label="Send to back"
-            title="Send back"
+            aria-label={t?.sendBack ?? 'Send back'}
+            title={t?.sendBack ?? 'Send back'}
             className="h-7 w-7 rounded-md flex items-center justify-center text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
           >
             <ArrowDownToLine className="w-3.5 h-3.5" />
@@ -432,8 +536,8 @@ export const ContextBar: React.FC<ContextBarProps> = ({
           <button
             type="button"
             onClick={onDuplicateSelected}
-            aria-label="Duplicate selected"
-            title="Duplicate"
+            aria-label={t?.duplicate ?? 'Duplicate selected'}
+            title={t?.duplicate ?? 'Duplicate'}
             className="h-7 w-7 rounded-md flex items-center justify-center text-[#374151] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" />
@@ -441,8 +545,8 @@ export const ContextBar: React.FC<ContextBarProps> = ({
           <button
             type="button"
             onClick={onDeleteSelected}
-            aria-label="Delete selected"
-            title="Delete"
+            aria-label={t?.delete ?? 'Delete selected'}
+            title={t?.delete ?? 'Delete'}
             className="h-7 w-7 rounded-md flex items-center justify-center text-[#DC2626] dark:text-[#F87171] hover:bg-[#FEF2F2] dark:hover:bg-[#451A1A] cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />

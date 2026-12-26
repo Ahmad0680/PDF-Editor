@@ -9,6 +9,8 @@ const docCache = new Map<string, Promise<pdfjsLib.PDFDocumentProxy>>();
 const thumbCache = new Map<string, string>();
 const imgElementCache = new Map<string, Promise<HTMLImageElement>>();
 const textLinesCache = new Map<string, TextLineBox[]>();
+const activeRenderTasks = new WeakMap<HTMLCanvasElement, pdfjsLib.RenderTask>();
+const renderTokenMap = new WeakMap<HTMLCanvasElement, number>();
 
 export function getPdfJsDocument(sourceKey: string, bytes: Uint8Array): Promise<pdfjsLib.PDFDocumentProxy> {
   const existing = docCache.get(sourceKey);
@@ -74,34 +76,57 @@ export async function renderPageToCanvas(
   scale: number,
   dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
 ): Promise<void> {
+  const token = (renderTokenMap.get(canvas) ?? 0) + 1;
+  renderTokenMap.set(canvas, token);
+
+  const prevTask = activeRenderTasks.get(canvas);
+  if (prevTask) {
+    try {
+      prevTask.cancel();
+    } catch {
+      // ignore cancellation race
+    }
+    activeRenderTasks.delete(canvas);
+  }
+
+  const isStale = () => renderTokenMap.get(canvas) !== token;
+
   const { width: dispW, height: dispH } = getDisplayedPageSize(item);
   const cssW = Math.max(1, Math.round(dispW * scale));
   const cssH = Math.max(1, Math.round(dispH * scale));
   const pixelW = Math.max(1, Math.round(cssW * dpr));
   const pixelH = Math.max(1, Math.round(cssH * dpr));
 
-  if (canvas.width !== pixelW || canvas.height !== pixelH) {
-    canvas.width = pixelW;
-    canvas.height = pixelH;
-  }
-  canvas.style.width = `${cssW}px`;
-  canvas.style.height = `${cssH}px`;
-
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) return;
-
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, pixelW, pixelH);
-  ctx.restore();
+  const applyCanvasSize = () => {
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+  };
 
   if (item.kind === 'blank') {
+    applyCanvasSize();
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, pixelW, pixelH);
     return;
   }
 
   if (item.kind === 'image' && item.imageDataUrl) {
     const img = await loadImage(item.imageDataUrl);
+    if (isStale()) return;
+    applyCanvasSize();
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, pixelW, pixelH);
+    ctx.restore();
     const rot = normalizeRotation(item.rotation);
     ctx.save();
     ctx.scale(dpr * scale, dpr * scale);
@@ -116,17 +141,41 @@ export async function renderPageToCanvas(
     const bytes = sources.get(item.sourceKey);
     if (!bytes) return;
     const doc = await getPdfJsDocument(item.sourceKey, bytes);
+    if (isStale()) return;
     const page = await doc.getPage(item.sourcePageIndex + 1);
+    if (isStale()) return;
+
+    applyCanvasSize();
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, pixelW, pixelH);
+    ctx.restore();
+
     const baseRot = normalizeRotation(page.rotate || 0);
     const finalRot = normalizeRotation(baseRot + item.rotation);
     const viewport = page.getViewport({ scale: scale * dpr, rotation: finalRot });
 
-    await page.render({
+    const task = page.render({
       canvas,
       canvasContext: ctx,
       viewport,
       background: 'rgb(255,255,255)',
-    }).promise;
+    });
+    activeRenderTasks.set(canvas, task);
+    try {
+      await task.promise;
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
+        throw err;
+      }
+    } finally {
+      if (activeRenderTasks.get(canvas) === task) {
+        activeRenderTasks.delete(canvas);
+      }
+    }
   }
 }
 

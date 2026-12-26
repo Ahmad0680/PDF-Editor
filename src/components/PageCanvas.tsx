@@ -16,6 +16,7 @@ import type {
 import {
   clamp,
   computeArrowHead,
+  computeSnapGuides,
   computeStrokeBounds,
   containsBengali,
   createId,
@@ -34,12 +35,14 @@ interface PageCanvasProps {
   style: ToolStyle;
   annotations: Annotation[];
   selectedId: string | null;
+  selectedIds?: string[];
   watermark: WatermarkConfig;
   pageNumbers: PageNumberConfig;
   searchMatches?: SearchMatch[];
-  onSelectAnnotation: (id: string | null) => void;
+  onSelectAnnotation: (id: string | null, additive?: boolean) => void;
   onAddAnnotation: (ann: Annotation, selectAfter?: boolean) => void;
   onUpdateAnnotation: (id: string, patch: Partial<Annotation>, recordHistory?: boolean) => void;
+  onMoveAnnotations?: (updates: Array<{ id: string; patch: Partial<Annotation> }>, recordHistory?: boolean) => void;
   onToolDone?: () => void;
   onActivatePage?: () => void;
 }
@@ -65,6 +68,14 @@ type DragState =
       origStart?: NormalizedPoint;
       origEnd?: NormalizedPoint;
       origPoints?: NormalizedPoint[];
+      groupOrig: Array<{
+        id: string;
+        x: number;
+        y: number;
+        start?: NormalizedPoint;
+        end?: NormalizedPoint;
+        points?: NormalizedPoint[];
+      }>;
       hasMoved: boolean;
     }
   | {
@@ -88,12 +99,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   style,
   annotations,
   selectedId,
+  selectedIds = [],
   watermark,
   pageNumbers,
   searchMatches = [],
   onSelectAnnotation,
   onAddAnnotation,
   onUpdateAnnotation,
+  onMoveAnnotations,
   onToolDone,
   onActivatePage,
 }) => {
@@ -104,6 +117,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
   const [textLines, setTextLines] = useState<TextLineBox[]>([]);
+  const [snapGuides, setSnapGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
 
   const { width: dispW, height: dispH } = getDisplayedPageSize(page);
   const cssW = Math.round(dispW * zoom);
@@ -223,6 +237,29 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       return;
     }
 
+    if (activeTool === 'checkbox') {
+      const szW = clamp(22 / dispW, 0.025, 0.08);
+      const szH = clamp(22 / dispH, 0.02, 0.07);
+      onAddAnnotation(
+        {
+          id: createId('chk'),
+          pageId: page.id,
+          type: 'checkbox',
+          x: clamp(pt.x - szW / 2, 0, 1 - szW),
+          y: clamp(pt.y - szH / 2, 0, 1 - szH),
+          w: szW,
+          h: szH,
+          opacity: 1,
+          checked: true,
+          variant: 'check',
+          color: style.color === '#FFFFFF' ? '#111318' : style.color,
+          borderColor: style.color === '#FFFFFF' ? '#111318' : style.color,
+        },
+        true
+      );
+      return;
+    }
+
     if (activeTool === 'draw' || activeTool === 'highlight') {
       e.currentTarget.setPointerCapture(e.pointerId);
       setDrag({ kind: 'draw', tool: activeTool, points: [pt] });
@@ -317,10 +354,43 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       const target = annotations.find((a) => a.id === drag.id);
       if (!target) return;
 
-      const nx = clamp(drag.origX + dx, 0, Math.max(0, 1 - target.w));
-      const ny = clamp(drag.origY + dy, 0, Math.max(0, 1 - target.h));
+      const rawX = clamp(drag.origX + dx, 0, Math.max(0, 1 - target.w));
+      const rawY = clamp(drag.origY + dy, 0, Math.max(0, 1 - target.h));
+
+      const movingIds = new Set(drag.groupOrig.map((g) => g.id));
+      const others = annotations.filter((a) => !movingIds.has(a.id));
+      const snap = computeSnapGuides({ id: target.id, x: rawX, y: rawY, w: target.w, h: target.h }, others);
+      setSnapGuides({ x: snap.guidesX, y: snap.guidesY });
+
+      const nx = clamp(rawX + snap.dx, 0, Math.max(0, 1 - target.w));
+      const ny = clamp(rawY + snap.dy, 0, Math.max(0, 1 - target.h));
       const actualDx = nx - drag.origX;
       const actualDy = ny - drag.origY;
+
+      if (drag.groupOrig.length > 1 && onMoveAnnotations) {
+        const updates = drag.groupOrig.map((g) => {
+          const item = annotations.find((a) => a.id === g.id);
+          const iw = item?.w ?? 0;
+          const ih = item?.h ?? 0;
+          const gx = clamp(g.x + actualDx, 0, Math.max(0, 1 - iw));
+          const gy = clamp(g.y + actualDy, 0, Math.max(0, 1 - ih));
+          const patch: Partial<Annotation> = { x: gx, y: gy };
+          if (g.start && g.end) {
+            (patch as Partial<ShapeAnnotation>).start = { x: g.start.x + (gx - g.x), y: g.start.y + (gy - g.y) };
+            (patch as Partial<ShapeAnnotation>).end = { x: g.end.x + (gx - g.x), y: g.end.y + (gy - g.y) };
+          }
+          if (g.points) {
+            (patch as Partial<DrawAnnotation>).points = g.points.map((p) => ({
+              x: p.x + (gx - g.x),
+              y: p.y + (gy - g.y),
+            }));
+          }
+          return { id: g.id, patch };
+        });
+        setDrag({ ...drag, hasMoved: true });
+        onMoveAnnotations(updates, false);
+        return;
+      }
 
       const patch: Partial<Annotation> = { x: nx, y: ny };
       if ((target.type === 'line' || target.type === 'arrow') && drag.origStart && drag.origEnd) {
@@ -388,7 +458,22 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           drag.tool === 'whiteout' || drag.tool === 'redact'
         );
       }
-    } else if ((drag.kind === 'move' || drag.kind === 'resize') && drag.hasMoved) {
+    } else if (drag.kind === 'move' && drag.hasMoved) {
+      if (drag.groupOrig.length > 1 && onMoveAnnotations) {
+        const updates = drag.groupOrig
+          .map((g) => {
+            const cur = annotations.find((a) => a.id === g.id);
+            return cur ? { id: cur.id, patch: { x: cur.x, y: cur.y } } : null;
+          })
+          .filter((x): x is { id: string; patch: { x: number; y: number } } => x !== null);
+        onMoveAnnotations(updates, true);
+      } else {
+        const target = annotations.find((a) => a.id === drag.id);
+        if (target) {
+          onUpdateAnnotation(drag.id, { x: target.x, y: target.y, w: target.w, h: target.h }, true);
+        }
+      }
+    } else if (drag.kind === 'resize' && drag.hasMoved) {
       const target = annotations.find((a) => a.id === drag.id);
       if (target) {
         onUpdateAnnotation(drag.id, { x: target.x, y: target.y, w: target.w, h: target.h }, true);
@@ -397,13 +482,28 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     setDrag(null);
     setLivePreviewAnn(null);
+    setSnapGuides({ x: [], y: [] });
   };
 
   const startMove = (e: React.PointerEvent, ann: Annotation) => {
     if (activeTool !== 'select' || editingTextId === ann.id) return;
     e.stopPropagation();
+    const isAdditive = e.shiftKey;
+    onSelectAnnotation(ann.id, isAdditive);
+    if (isAdditive) return;
+
     overlayRef.current?.setPointerCapture(e.pointerId);
-    onSelectAnnotation(ann.id);
+    const activeGroupIds = selectedIds.includes(ann.id) ? selectedIds : [ann.id];
+    const groupOrig = annotations
+      .filter((a) => activeGroupIds.includes(a.id))
+      .map((a) => ({
+        id: a.id,
+        x: a.x,
+        y: a.y,
+        start: 'start' in a ? a.start : undefined,
+        end: 'end' in a ? a.end : undefined,
+        points: 'points' in a ? a.points : undefined,
+      }));
     const pt = toNormalized(e.clientX, e.clientY);
     setDrag({
       kind: 'move',
@@ -414,6 +514,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       origStart: 'start' in ann ? ann.start : undefined,
       origEnd: 'end' in ann ? ann.end : undefined,
       origPoints: 'points' in ann ? ann.points : undefined,
+      groupOrig,
       hasMoved: false,
     });
   };
@@ -736,8 +837,26 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             />
           ))}
 
+        {/* Live snap alignment guides during drag */}
+        {snapGuides.x.map((gx, i) => (
+          <div
+            key={`gx_${i}`}
+            data-testid="snap-guide-x"
+            className="absolute top-0 bottom-0 w-px border-l border-dashed border-[#2563EB] pointer-events-none z-20"
+            style={{ left: `${gx * 100}%` }}
+          />
+        ))}
+        {snapGuides.y.map((gy, i) => (
+          <div
+            key={`gy_${i}`}
+            data-testid="snap-guide-y"
+            className="absolute left-0 right-0 h-px border-t border-dashed border-[#2563EB] pointer-events-none z-20"
+            style={{ top: `${gy * 100}%` }}
+          />
+        ))}
+
         {allRenderAnns.map((ann) => {
-          const isSelected = selectedId === ann.id && ann.id !== 'preview';
+          const isSelected = (selectedId === ann.id || selectedIds.includes(ann.id)) && ann.id !== 'preview';
           const isEditingText = editingTextId === ann.id;
           const useBn = ann.type === 'text' && (ann.fontFamily === 'bengali' || containsBengali(ann.text));
           const fontFam =
@@ -759,6 +878,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                 if (ann.type === 'text') {
                   onSelectAnnotation(ann.id);
                   setEditingTextId(ann.id);
+                } else if (ann.type === 'checkbox') {
+                  onUpdateAnnotation(ann.id, { checked: !ann.checked }, true);
                 }
               }}
               style={{
@@ -856,12 +977,52 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                 </div>
               )}
 
+              {ann.type === 'checkbox' && (
+                <div
+                  className="w-full h-full bg-white/95 flex items-center justify-center"
+                  style={{
+                    border: `1.5px solid ${ann.borderColor || ann.color}`,
+                    opacity: ann.opacity,
+                  }}
+                >
+                  {ann.checked && (
+                    <svg viewBox="0 0 24 24" className="w-[75%] h-[75%]" fill="none">
+                      {ann.variant === 'cross' ? (
+                        <>
+                          <path d="M5 5L19 19" stroke={ann.color} strokeWidth="3" strokeLinecap="round" />
+                          <path d="M19 5L5 19" stroke={ann.color} strokeWidth="3" strokeLinecap="round" />
+                        </>
+                      ) : ann.variant === 'dot' ? (
+                        <circle cx="12" cy="12" r="6" fill={ann.color} />
+                      ) : (
+                        <path
+                          d="M4.5 12.5L9.5 17.5L19.5 6.5"
+                          stroke={ann.color}
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                    </svg>
+                  )}
+                </div>
+              )}
+
               {/* Resize handles on selected box */}
               {isSelected && !isEditingText && ann.type !== 'draw' && ann.type !== 'highlight' && (
                 <>
                   {(['nw', 'ne', 'sw', 'se'] as const).map((handle) => {
-                    const posClass =
-                      handle === 'nw'
+                    const isSmall = ann.type === 'checkbox';
+                    const sizeClass = isSmall ? 'w-2 h-2 border-[1.5px]' : 'w-3 h-3 border-2';
+                    const posClass = isSmall
+                      ? handle === 'nw'
+                        ? '-top-2 -left-2 cursor-nwse-resize'
+                        : handle === 'ne'
+                          ? '-top-2 -right-2 cursor-nesw-resize'
+                          : handle === 'sw'
+                            ? '-bottom-2 -left-2 cursor-nesw-resize'
+                            : '-bottom-2 -right-2 cursor-nwse-resize'
+                      : handle === 'nw'
                         ? '-top-1.5 -left-1.5 cursor-nwse-resize'
                         : handle === 'ne'
                           ? '-top-1.5 -right-1.5 cursor-nesw-resize'
@@ -873,7 +1034,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                         key={handle}
                         data-ann-control="true"
                         onPointerDown={(e) => startResize(e, ann, handle)}
-                        className={`absolute w-3 h-3 bg-white border-2 border-[#2563EB] rounded-xs ${posClass}`}
+                        className={`absolute bg-white border-[#2563EB] rounded-xs ${sizeClass} ${posClass}`}
                       />
                     );
                   })}

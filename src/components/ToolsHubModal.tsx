@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  CheckSquare,
   Crop,
   Droplets,
   FileArchive,
@@ -13,13 +14,12 @@ import {
   ImagePlus,
   Info,
   Layers,
+  LayoutGrid,
   Minimize2,
   RotateCw,
   Scissors,
-  Search,
   ShieldAlert,
   Signature,
-  Wrench,
   X,
 } from 'lucide-react';
 
@@ -40,10 +40,11 @@ export type ToolActionId =
   | 'sign'
   | 'redact'
   | 'repair'
+  | 'nup'
   | 'metadata'
   | 'extract'
   | 'addBlank'
-  | 'search'
+  | 'forms'
   | 'export';
 
 interface ToolsHubModalProps {
@@ -68,10 +69,10 @@ const TOOL_ITEMS: Array<{ id: ToolActionId; label: string; icon: React.Component
   { id: 'pdfToHtml', label: 'PDF to HTML', icon: FileCode2 },
   { id: 'textToPdf', label: 'Text to PDF', icon: Layers },
   { id: 'compare', label: 'Compare PDFs', icon: FileDiff },
-  { id: 'repair', label: 'Repair / Flatten', icon: Wrench },
+  { id: 'nup', label: 'Pages per Sheet', icon: LayoutGrid },
   { id: 'extract', label: 'Extract Page', icon: FileOutput },
   { id: 'addBlank', label: 'Add Blank Page', icon: FilePlus2 },
-  { id: 'search', label: 'Find in PDF', icon: Search },
+  { id: 'forms', label: 'Fill Forms', icon: CheckSquare },
   { id: 'metadata', label: 'Metadata', icon: Info },
 ];
 

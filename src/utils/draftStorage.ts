@@ -255,3 +255,110 @@ export async function deleteProject(id: string): Promise<ProjectSummary[]> {
     return [];
   }
 }
+
+/** Pure helper: rename a project summary without altering sort order. */
+export function renameProjectSummary(
+  list: ProjectSummary[],
+  id: string,
+  newName: string
+): ProjectSummary[] {
+  const clean = newName.trim() || 'untitled';
+  return list.map((p) => (p.id === id ? { ...p, filename: clean } : p));
+}
+
+export async function renameProject(id: string, newName: string): Promise<ProjectSummary[]> {
+  try {
+    const clean = newName.trim() || 'untitled';
+    const db = await openDb();
+    await ensureMigrated(db);
+    const readTx = db.transaction(STORE_NAME, 'readonly');
+    const readStore = readTx.objectStore(STORE_NAME);
+    const prevMeta = (await idbGet<ProjectSummary[]>(readStore, PROJECTS_META_KEY)) ?? [];
+    const existing = await idbGet<StoredDraft>(readStore, projectKey(id));
+    const nextMeta = renameProjectSummary(prevMeta, id, clean);
+
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.put(nextMeta, PROJECTS_META_KEY);
+    if (existing) {
+      store.put({ ...existing, filename: clean }, projectKey(id));
+    }
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return nextMeta;
+  } catch {
+    return [];
+  }
+}
+
+export async function duplicateProject(id: string, newId: string): Promise<ProjectSummary[]> {
+  try {
+    const db = await openDb();
+    await ensureMigrated(db);
+    const readTx = db.transaction(STORE_NAME, 'readonly');
+    const readStore = readTx.objectStore(STORE_NAME);
+    const prevMeta = (await idbGet<ProjectSummary[]>(readStore, PROJECTS_META_KEY)) ?? [];
+    const existing = await idbGet<StoredDraft>(readStore, projectKey(id));
+    if (!existing) {
+      db.close();
+      return prevMeta;
+    }
+    const savedAt = Date.now();
+    const copyName = `${existing.filename || 'untitled'} copy`;
+    const copyDraft: StoredDraft = {
+      ...existing,
+      id: newId,
+      filename: copyName,
+      savedAt,
+      sources: existing.sources.map(([k, v]) => [k, new Uint8Array(v)]),
+    };
+    const copySummary: ProjectSummary = {
+      id: newId,
+      filename: copyName,
+      pageCount: existing.snapshot.pages.length,
+      editCount: existing.snapshot.annotations.length,
+      savedAt,
+    };
+    const nextMeta = upsertProjectSummary(prevMeta, copySummary);
+
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.put(copyDraft, projectKey(newId));
+    store.put(nextMeta, PROJECTS_META_KEY);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return nextMeta;
+  } catch {
+    return [];
+  }
+}
+
+export async function clearAllProjects(): Promise<void> {
+  try {
+    const db = await openDb();
+    await ensureMigrated(db);
+    const readTx = db.transaction(STORE_NAME, 'readonly');
+    const prevMeta =
+      (await idbGet<ProjectSummary[]>(readTx.objectStore(STORE_NAME), PROJECTS_META_KEY)) ?? [];
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    for (const p of prevMeta) {
+      store.delete(projectKey(p.id));
+    }
+    store.put([], PROJECTS_META_KEY);
+    store.delete(ACTIVE_ID_KEY);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore storage errors
+  }
+}

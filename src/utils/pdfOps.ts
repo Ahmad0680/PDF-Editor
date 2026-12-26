@@ -328,3 +328,270 @@ export function computeArrowHead(
     rightY: y2 - headLength * Math.sin(angle + spread),
   };
 }
+
+export type AlignDirection = 'left' | 'centerH' | 'right' | 'top' | 'middleV' | 'bottom';
+
+export interface SnapGuideResult {
+  dx: number;
+  dy: number;
+  guidesX: number[]; // normalized 0..1 vertical guide lines
+  guidesY: number[]; // normalized 0..1 horizontal guide lines
+}
+
+/**
+ * Compute snap adjustment and visible alignment guides against page center, margins,
+ * and other annotations on the same page.
+ */
+export function computeSnapGuides(
+  moving: Pick<Annotation, 'id' | 'x' | 'y' | 'w' | 'h'>,
+  others: Array<Pick<Annotation, 'id' | 'x' | 'y' | 'w' | 'h'>>,
+  threshold = 0.012
+): SnapGuideResult {
+  const targetXs = [0.05, 0.5, 0.95];
+  const targetYs = [0.05, 0.5, 0.95];
+  for (const o of others) {
+    if (o.id === moving.id) continue;
+    targetXs.push(o.x, o.x + o.w / 2, o.x + o.w);
+    targetYs.push(o.y, o.y + o.h / 2, o.y + o.h);
+  }
+
+  const movingXs = [moving.x, moving.x + moving.w / 2, moving.x + moving.w];
+  const movingYs = [moving.y, moving.y + moving.h / 2, moving.y + moving.h];
+
+  let bestDx = 0;
+  let minDiffX = threshold;
+  let snappedX: number | null = null;
+  for (const mx of movingXs) {
+    for (const tx of targetXs) {
+      const diff = tx - mx;
+      if (Math.abs(diff) < minDiffX) {
+        minDiffX = Math.abs(diff);
+        bestDx = diff;
+        snappedX = tx;
+      }
+    }
+  }
+
+  let bestDy = 0;
+  let minDiffY = threshold;
+  let snappedY: number | null = null;
+  for (const my of movingYs) {
+    for (const ty of targetYs) {
+      const diff = ty - my;
+      if (Math.abs(diff) < minDiffY) {
+        minDiffY = Math.abs(diff);
+        bestDy = diff;
+        snappedY = ty;
+      }
+    }
+  }
+
+  return {
+    dx: bestDx,
+    dy: bestDy,
+    guidesX: snappedX !== null ? [snappedX] : [],
+    guidesY: snappedY !== null ? [snappedY] : [],
+  };
+}
+
+/**
+ * Align selected annotations relative to their combined bounding box (or page if only 1 selected).
+ */
+export function alignAnnotations(
+  annotations: Annotation[],
+  selectedIds: string[],
+  dir: AlignDirection
+): Annotation[] {
+  const selSet = new Set(selectedIds);
+  const items = annotations.filter((a) => selSet.has(a.id));
+  if (items.length === 0) return annotations;
+
+  const box =
+    items.length === 1
+      ? { minX: 0, maxX: 1, minY: 0, maxY: 1 }
+      : {
+          minX: Math.min(...items.map((a) => a.x)),
+          maxX: Math.max(...items.map((a) => a.x + a.w)),
+          minY: Math.min(...items.map((a) => a.y)),
+          maxY: Math.max(...items.map((a) => a.y + a.h)),
+        };
+
+  return annotations.map((a) => {
+    if (!selSet.has(a.id)) return a;
+    switch (dir) {
+      case 'left':
+        return { ...a, x: clamp(box.minX, 0, Math.max(0, 1 - a.w)) };
+      case 'centerH':
+        return { ...a, x: clamp((box.minX + box.maxX - a.w) / 2, 0, Math.max(0, 1 - a.w)) };
+      case 'right':
+        return { ...a, x: clamp(box.maxX - a.w, 0, Math.max(0, 1 - a.w)) };
+      case 'top':
+        return { ...a, y: clamp(box.minY, 0, Math.max(0, 1 - a.h)) };
+      case 'middleV':
+        return { ...a, y: clamp((box.minY + box.maxY - a.h) / 2, 0, Math.max(0, 1 - a.h)) };
+      case 'bottom':
+        return { ...a, y: clamp(box.maxY - a.h, 0, Math.max(0, 1 - a.h)) };
+    }
+  });
+}
+
+/**
+ * Evenly distribute 3+ selected annotations horizontally or vertically.
+ */
+export function distributeAnnotations(
+  annotations: Annotation[],
+  selectedIds: string[],
+  axis: 'h' | 'v'
+): Annotation[] {
+  const selSet = new Set(selectedIds);
+  const items = annotations.filter((a) => selSet.has(a.id));
+  if (items.length < 3) return annotations;
+
+  const sorted = [...items].sort((a, b) => (axis === 'h' ? a.x - b.x : a.y - b.y));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const updates = new Map<string, Partial<Annotation>>();
+
+  if (axis === 'h') {
+    const start = first.x;
+    const end = last.x + last.w;
+    const totalW = sorted.reduce((acc, it) => acc + it.w, 0);
+    const gap = (end - start - totalW) / (sorted.length - 1);
+    let cursor = start;
+    for (const it of sorted) {
+      updates.set(it.id, { x: clamp(cursor, 0, Math.max(0, 1 - it.w)) });
+      cursor += it.w + gap;
+    }
+  } else {
+    const start = first.y;
+    const end = last.y + last.h;
+    const totalH = sorted.reduce((acc, it) => acc + it.h, 0);
+    const gap = (end - start - totalH) / (sorted.length - 1);
+    let cursor = start;
+    for (const it of sorted) {
+      updates.set(it.id, { y: clamp(cursor, 0, Math.max(0, 1 - it.h)) });
+      cursor += it.h + gap;
+    }
+  }
+
+  return annotations.map((a) => {
+    const patch = updates.get(a.id);
+    return patch ? ({ ...a, ...patch } as Annotation) : a;
+  });
+}
+
+export const PAPER_SIZES: Record<
+  import('../types/pdf').PaperSizeId,
+  { label: string; widthPt: number; heightPt: number; dimLabel: string }
+> = {
+  a4: { label: 'A4', widthPt: 595.28, heightPt: 841.89, dimLabel: '210×297 mm' },
+  a3: { label: 'A3', widthPt: 841.89, heightPt: 1190.55, dimLabel: '297×420 mm' },
+  a5: { label: 'A5', widthPt: 419.53, heightPt: 595.28, dimLabel: '148×210 mm' },
+  letter: { label: 'Letter', widthPt: 612, heightPt: 792, dimLabel: '8.5×11 in' },
+  legal: { label: 'Legal', widthPt: 612, heightPt: 1008, dimLabel: '8.5×14 in' },
+  tabloid: { label: 'Tabloid', widthPt: 792, heightPt: 1224, dimLabel: '11×17 in' },
+};
+
+/**
+ * Determine optimal grid columns × rows for N-up imposition.
+ * For 3 pages per sheet: 3×1 side-by-side on landscape, 1×3 stacked on portrait.
+ */
+export function computeNupGrid(
+  pagesPerSheet: import('../types/pdf').NupCount,
+  orientation: 'portrait' | 'landscape'
+): { cols: number; rows: number } {
+  switch (pagesPerSheet) {
+    case 2:
+      return orientation === 'landscape' ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
+    case 3:
+      return orientation === 'landscape' ? { cols: 3, rows: 1 } : { cols: 1, rows: 3 };
+    case 4:
+      return { cols: 2, rows: 2 };
+    case 6:
+      return orientation === 'landscape' ? { cols: 3, rows: 2 } : { cols: 2, rows: 3 };
+    case 9:
+      return { cols: 3, rows: 3 };
+  }
+}
+
+/**
+ * Compute output sheet dimensions in PDF points given paper preset and orientation.
+ */
+export function computeNupSheetSizePt(
+  paperSize: import('../types/pdf').PaperSizeId,
+  orientation: import('../types/pdf').NupOrientation,
+  pagesPerSheet: import('../types/pdf').NupCount
+): { widthPt: number; heightPt: number; effectiveOrientation: 'portrait' | 'landscape' } {
+  const base = PAPER_SIZES[paperSize] ?? PAPER_SIZES.a4;
+  const effectiveOrientation: 'portrait' | 'landscape' =
+    orientation === 'auto'
+      ? pagesPerSheet === 2 || pagesPerSheet === 3 || pagesPerSheet === 6
+        ? 'landscape'
+        : 'portrait'
+      : orientation;
+  if (effectiveOrientation === 'landscape') {
+    return {
+      widthPt: Math.max(base.widthPt, base.heightPt),
+      heightPt: Math.min(base.widthPt, base.heightPt),
+      effectiveOrientation,
+    };
+  }
+  return {
+    widthPt: Math.min(base.widthPt, base.heightPt),
+    heightPt: Math.max(base.widthPt, base.heightPt),
+    effectiveOrientation,
+  };
+}
+
+/**
+ * Compute N-up cell rectangles in reading order (top-left to bottom-right)
+ * using PDF bottom-left coordinate space.
+ */
+export function computeNupCellRects(
+  sheetW: number,
+  sheetH: number,
+  cols: number,
+  rows: number,
+  marginPt: number,
+  gapPt: number
+): Array<{ x: number; y: number; width: number; height: number }> {
+  const safeMargin = clamp(marginPt, 0, Math.min(sheetW, sheetH) * 0.2);
+  const safeGap = clamp(gapPt, 0, Math.min(sheetW, sheetH) * 0.1);
+  const availW = Math.max(10, sheetW - safeMargin * 2 - safeGap * Math.max(0, cols - 1));
+  const availH = Math.max(10, sheetH - safeMargin * 2 - safeGap * Math.max(0, rows - 1));
+  const cellW = availW / Math.max(1, cols);
+  const cellH = availH / Math.max(1, rows);
+
+  const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = safeMargin + c * (cellW + safeGap);
+      const y = sheetH - safeMargin - (r + 1) * cellH - r * safeGap;
+      rects.push({ x, y, width: cellW, height: cellH });
+    }
+  }
+  return rects;
+}
+
+/**
+ * Fit a rectangle proportionally (contain) centered inside a target bounding box.
+ */
+export function fitRectContain(
+  srcW: number,
+  srcH: number,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number
+): { x: number; y: number; width: number; height: number } {
+  const scale = Math.min(boxW / Math.max(1, srcW), boxH / Math.max(1, srcH));
+  const width = srcW * scale;
+  const height = srcH * scale;
+  return {
+    x: boxX + (boxW - width) / 2,
+    y: boxY + (boxH - height) / 2,
+    width,
+    height,
+  };
+}
+

@@ -1,5 +1,7 @@
 export type ThemeMode = 'light' | 'dark';
 
+export type LanguageMode = 'en' | 'bn';
+
 export type ToolType =
   | 'select'
   | 'editText'
@@ -12,6 +14,7 @@ export type ToolType =
   | 'ellipse'
   | 'line'
   | 'arrow'
+  | 'checkbox'
   | 'image'
   | 'signature'
   | 'stamp';
@@ -91,13 +94,31 @@ export interface StampAnnotation extends BaseAnnotation {
   color: string;
 }
 
+export interface CheckboxAnnotation extends BaseAnnotation {
+  type: 'checkbox';
+  checked: boolean;
+  variant: 'check' | 'cross' | 'dot';
+  color: string;
+  borderColor: string;
+}
+
 export type Annotation =
   | TextAnnotation
   | WhiteoutAnnotation
   | DrawAnnotation
   | ShapeAnnotation
   | ImageAnnotation
-  | StampAnnotation;
+  | StampAnnotation
+  | CheckboxAnnotation;
+
+export interface PdfFormField {
+  sourceKey: string;
+  name: string;
+  kind: 'text' | 'checkbox' | 'dropdown';
+  value: string | boolean;
+  options?: string[];
+  readOnly?: boolean;
+}
 
 export interface PdfPageItem {
   id: string;
@@ -186,3 +207,17 @@ export interface SearchMatch {
   w: number;
   h: number;
 }
+
+export type PaperSizeId = 'a4' | 'a3' | 'a5' | 'letter' | 'legal' | 'tabloid';
+export type NupOrientation = 'auto' | 'portrait' | 'landscape';
+export type NupCount = 2 | 3 | 4 | 6 | 9;
+
+export interface NupOptions {
+  pagesPerSheet: NupCount;
+  paperSize: PaperSizeId;
+  orientation: NupOrientation;
+  marginPt: number;
+  gapPt: number;
+  border: boolean;
+}
+

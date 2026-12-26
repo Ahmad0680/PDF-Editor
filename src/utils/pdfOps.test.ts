@@ -2,13 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PDFDocument } from 'pdf-lib';
 import {
+  alignAnnotations,
   computeArrowHead,
   computeCroppedBoxPt,
+  computeNupCellRects,
+  computeNupGrid,
+  computeNupSheetSizePt,
+  computeSnapGuides,
   computeSplitChunks,
   computeStrokeBounds,
   containsBengali,
   deletePageItem,
+  distributeAnnotations,
   duplicatePageItem,
+  fitRectContain,
   formatBytes,
   formatPageNumberLabel,
   getDisplayedPageSize,
@@ -26,6 +33,7 @@ import {
 } from './pdfOps';
 import {
   buildEditedPdf,
+  buildNupPdfBytes,
   buildTextToPdfBytes,
   createBlankPdfBytes,
   createSamplePdfBytes,
@@ -37,6 +45,7 @@ import {
 import {
   formatSavedAt,
   removeProjectSummary,
+  renameProjectSummary,
   upsertProjectSummary,
   type ProjectSummary,
 } from './draftStorage';
@@ -298,5 +307,104 @@ test('multi-project summary helpers upsert, sort newest-first, remove, and forma
   assert.equal(formatSavedAt(10_000, 15_000), 'Just now');
   assert.equal(formatSavedAt(0, 120_000), '2m ago');
   assert.equal(formatSavedAt(0, 7_200_000), '2h ago');
+
+  const renamed = renameProjectSummary(updated, 'p1', '  quarterly-final  ');
+  assert.equal(renamed[0].filename, 'quarterly-final');
+  const fallbackName = renameProjectSummary(updated, 'p1', '   ');
+  assert.equal(fallbackName[0].filename, 'untitled');
 });
+
+test('computeSnapGuides snaps to page center and sibling edges', () => {
+  const moving = { id: 'm', x: 0.405, y: 0.195, w: 0.2, h: 0.1 }; // center X = 0.505 -> snaps to 0.5
+  const sibling = { id: 's', x: 0.1, y: 0.2, w: 0.15, h: 0.1 }; // top Y = 0.2
+  const res = computeSnapGuides(moving, [sibling], 0.012);
+  assert.ok(Math.abs(res.dx - -0.005) < 1e-6);
+  assert.ok(Math.abs(res.dy - 0.005) < 1e-6);
+  assert.deepEqual(res.guidesX, [0.5]);
+  assert.deepEqual(res.guidesY, [0.2]);
+});
+
+test('alignAnnotations and distributeAnnotations handle single and multi-selection', () => {
+  const items: Annotation[] = [
+    { id: 'a', pageId: 'p', type: 'checkbox', x: 0.1, y: 0.2, w: 0.1, h: 0.1, opacity: 1, checked: true, color: '#000', borderColor: '#000', variant: 'check' },
+    { id: 'b', pageId: 'p', type: 'checkbox', x: 0.25, y: 0.4, w: 0.1, h: 0.1, opacity: 1, checked: false, color: '#000', borderColor: '#000', variant: 'check' },
+    { id: 'c', pageId: 'p', type: 'checkbox', x: 0.6, y: 0.3, w: 0.1, h: 0.1, opacity: 1, checked: true, color: '#000', borderColor: '#000', variant: 'check' },
+  ];
+
+  // Single item aligns against full page
+  const singleCenter = alignAnnotations(items, ['a'], 'centerH');
+  assert.ok(Math.abs(singleCenter[0].x - 0.45) < 1e-6);
+  assert.equal(singleCenter[1].x, 0.25);
+
+  // Multi-select aligns to shared bounding box
+  const leftAligned = alignAnnotations(items, ['a', 'b'], 'left');
+  assert.equal(leftAligned[0].x, 0.1);
+  assert.equal(leftAligned[1].x, 0.1);
+
+  const bottomAligned = alignAnnotations(items, ['a', 'b'], 'bottom');
+  assert.ok(Math.abs(bottomAligned[0].y - 0.4) < 1e-6);
+  assert.ok(Math.abs(bottomAligned[1].y - 0.4) < 1e-6);
+
+  // Distribute 3 items evenly horizontally between x=0.1 and x+w=0.7 -> gap = 0.15
+  const dist = distributeAnnotations(items, ['a', 'b', 'c'], 'h');
+  assert.ok(Math.abs(dist[0].x - 0.1) < 1e-6);
+  assert.ok(Math.abs(dist[1].x - 0.35) < 1e-6);
+  assert.ok(Math.abs(dist[2].x - 0.6) < 1e-6);
+});
+
+test('N-up layout helpers compute A4/Letter/A3 3-per-sheet geometry and build real vector PDF', async () => {
+  const a4Auto3 = computeNupSheetSizePt('a4', 'auto', 3);
+  assert.equal(a4Auto3.effectiveOrientation, 'landscape');
+  assert.ok(a4Auto3.widthPt > a4Auto3.heightPt);
+  assert.deepEqual(computeNupGrid(3, 'landscape'), { cols: 3, rows: 1 });
+  assert.deepEqual(computeNupGrid(3, 'portrait'), { cols: 1, rows: 3 });
+
+  const cells3 = computeNupCellRects(a4Auto3.widthPt, a4Auto3.heightPt, 3, 1, 18, 12);
+  assert.equal(cells3.length, 3);
+  assert.ok(cells3[0].x < cells3[1].x && cells3[1].x < cells3[2].x);
+
+  const fit = fitRectContain(600, 800, 0, 0, 200, 400);
+  assert.equal(fit.width, 200);
+  assert.ok(Math.abs(fit.height - (200 * 800) / 600) < 0.01);
+
+  const sampleBytes = await createSamplePdfBytes(); // 3 pages
+  const inspected = await inspectPdfSource(sampleBytes, 'src');
+  const snap: DocumentSnapshot = {
+    pages: inspected,
+    annotations: [],
+    watermark: DEFAULT_WATERMARK,
+    pageNumbers: DEFAULT_PAGE_NUMBERS,
+    metadata: { ...DEFAULT_METADATA, title: '3-Up Test' },
+  };
+  const nupBytes = await buildNupPdfBytes(snap, new Map([['src', sampleBytes]]), {
+    paperSize: 'a4',
+    pagesPerSheet: 3,
+    orientation: 'landscape',
+    marginPt: 18,
+    gapPt: 10,
+    border: true,
+  });
+  assert.equal(String.fromCharCode(...nupBytes.slice(0, 5)), '%PDF-');
+  const outDoc = await PDFDocument.load(nupBytes);
+  assert.equal(outDoc.getPageCount(), 1);
+  const sz = outDoc.getPage(0).getSize();
+  assert.ok(Math.abs(sz.width - 841.89) < 0.5);
+  assert.ok(Math.abs(sz.height - 595.28) < 0.5);
+
+  const legalPortrait = await buildNupPdfBytes(snap, new Map([['src', sampleBytes]]), {
+    paperSize: 'legal',
+    pagesPerSheet: 2,
+    orientation: 'portrait',
+    marginPt: 12,
+    gapPt: 8,
+    border: false,
+  });
+  const legalDoc = await PDFDocument.load(legalPortrait);
+  assert.equal(legalDoc.getPageCount(), 2); // 3 pages @ 2-up = 2 sheets
+  const lsz = legalDoc.getPage(0).getSize();
+  assert.ok(Math.abs(lsz.width - 612) < 0.5);
+  assert.ok(Math.abs(lsz.height - 1008) < 0.5);
+});
+
+
 

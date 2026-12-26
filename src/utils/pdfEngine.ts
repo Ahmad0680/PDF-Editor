@@ -1,12 +1,25 @@
-import { PDFDocument, PDFFont, PDFPage, StandardFonts, degrees, rgb } from 'pdf-lib';
+import {
+  PDFCheckBox,
+  PDFDocument,
+  PDFDropdown,
+  PDFFont,
+  PDFPage,
+  PDFTextField,
+  StandardFonts,
+  degrees,
+  rgb,
+} from 'pdf-lib';
 import type {
   Annotation,
+  CheckboxAnnotation,
   DocumentMetadata,
   DocumentSnapshot,
   DrawAnnotation,
   FontFamilyKey,
   ImageAnnotation,
+  NupOptions,
   PageNumberConfig,
+  PdfFormField,
   PdfPageItem,
   ShapeAnnotation,
   StampAnnotation,
@@ -18,7 +31,11 @@ import {
   clamp,
   computeArrowHead,
   computeCroppedBoxPt,
+  computeNupCellRects,
+  computeNupGrid,
+  computeNupSheetSizePt,
   containsBengali,
+  fitRectContain,
   formatPageNumberLabel,
   getDisplayedPageSize,
   hexToRgbNormalized,
@@ -665,6 +682,69 @@ async function drawAnnotationOnPdfPage(
         opacity: Math.min(opacity, 0.92),
       });
     }
+    return;
+  }
+
+  if (ann.type === 'checkbox') {
+    const a = ann as CheckboxAnnotation;
+    const bc = hexToRgbNormalized(a.borderColor || a.color);
+    const fc = hexToRgbNormalized(a.color);
+    page.drawRectangle({
+      x,
+      y: yBottom,
+      width: w,
+      height: h,
+      borderColor: rgb(bc.r, bc.g, bc.b),
+      borderWidth: 1.5,
+      borderOpacity: opacity,
+      color: rgb(1, 1, 1),
+      opacity: 0.9 * opacity,
+    });
+    if (a.checked) {
+      const pad = Math.min(w, h) * 0.2;
+      const strokeW = Math.max(1.5, Math.min(w, h) * 0.14);
+      if (a.variant === 'cross') {
+        page.drawLine({
+          start: { x: x + pad, y: yBottom + pad },
+          end: { x: x + w - pad, y: yBottom + h - pad },
+          thickness: strokeW,
+          color: rgb(fc.r, fc.g, fc.b),
+          opacity,
+        });
+        page.drawLine({
+          start: { x: x + pad, y: yBottom + h - pad },
+          end: { x: x + w - pad, y: yBottom + pad },
+          thickness: strokeW,
+          color: rgb(fc.r, fc.g, fc.b),
+          opacity,
+        });
+      } else if (a.variant === 'dot') {
+        page.drawEllipse({
+          x: x + w / 2,
+          y: yBottom + h / 2,
+          xScale: Math.max(2, (w - pad * 2) / 2),
+          yScale: Math.max(2, (h - pad * 2) / 2),
+          color: rgb(fc.r, fc.g, fc.b),
+          opacity,
+        });
+      } else {
+        // Vector checkmark
+        page.drawLine({
+          start: { x: x + w * 0.2, y: yBottom + h * 0.48 },
+          end: { x: x + w * 0.42, y: yBottom + h * 0.22 },
+          thickness: strokeW,
+          color: rgb(fc.r, fc.g, fc.b),
+          opacity,
+        });
+        page.drawLine({
+          start: { x: x + w * 0.42, y: yBottom + h * 0.22 },
+          end: { x: x + w * 0.82, y: yBottom + h * 0.78 },
+          thickness: strokeW,
+          color: rgb(fc.r, fc.g, fc.b),
+          opacity,
+        });
+      }
+    }
   }
 }
 
@@ -1188,3 +1268,172 @@ export function downloadBlob(bytes: Uint8Array, filename: string, mime = 'applic
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
+
+/**
+ * Extract fillable AcroForm fields from all PDF sources in the active document.
+ */
+export async function extractPdfFormFields(
+  sources: Map<string, Uint8Array>
+): Promise<PdfFormField[]> {
+  const fields: PdfFormField[] = [];
+  for (const [sourceKey, bytes] of sources.entries()) {
+    try {
+      const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const form = pdfDoc.getForm();
+      for (const field of form.getFields()) {
+        const name = field.getName();
+        const readOnly = field.isReadOnly();
+        if (field instanceof PDFTextField) {
+          fields.push({
+            sourceKey,
+            name,
+            kind: 'text',
+            value: field.getText() ?? '',
+            readOnly,
+          });
+        } else if (field instanceof PDFCheckBox) {
+          fields.push({
+            sourceKey,
+            name,
+            kind: 'checkbox',
+            value: field.isChecked(),
+            readOnly,
+          });
+        } else if (field instanceof PDFDropdown) {
+          fields.push({
+            sourceKey,
+            name,
+            kind: 'dropdown',
+            value: field.getSelected()[0] ?? '',
+            options: field.getOptions(),
+            readOnly,
+          });
+        }
+      }
+    } catch {
+      // Skip PDFs without readable AcroForms
+    }
+  }
+  return fields;
+}
+
+/**
+ * Write updated AcroForm field values back into the matching PDF source bytes.
+ */
+export async function applyPdfFormFields(
+  sources: Map<string, Uint8Array>,
+  updates: PdfFormField[]
+): Promise<Map<string, Uint8Array>> {
+  const bySource = new Map<string, PdfFormField[]>();
+  for (const f of updates) {
+    const arr = bySource.get(f.sourceKey) ?? [];
+    arr.push(f);
+    bySource.set(f.sourceKey, arr);
+  }
+  const next = new Map(sources);
+  for (const [sourceKey, list] of bySource.entries()) {
+    const bytes = sources.get(sourceKey);
+    if (!bytes) continue;
+    try {
+      const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const form = pdfDoc.getForm();
+      for (const item of list) {
+        if (item.readOnly) continue;
+        try {
+          if (item.kind === 'text') {
+            form.getTextField(item.name).setText(String(item.value ?? ''));
+          } else if (item.kind === 'checkbox') {
+            const cb = form.getCheckBox(item.name);
+            if (item.value) cb.check();
+            else cb.uncheck();
+          } else if (item.kind === 'dropdown' && typeof item.value === 'string' && item.value) {
+            form.getDropdown(item.name).select(item.value);
+          }
+        } catch {
+          // Skip incompatible field update
+        }
+      }
+      const saved = await pdfDoc.save({ useObjectStreams: true });
+      next.set(sourceKey, saved);
+    } catch {
+      // Keep original source bytes on failure
+    }
+  }
+  return next;
+}
+
+/**
+ * Impose multiple pages onto each sheet (e.g., 3 pages on 1 A4 sheet) in crisp vector quality.
+ * Preserves all edits, annotations, watermarks, rotations, and crops from the active snapshot.
+ */
+export async function buildNupPdfBytes(
+  snapshot: DocumentSnapshot,
+  sources: Map<string, Uint8Array>,
+  opts: NupOptions
+): Promise<Uint8Array> {
+  const flatSourceBytes = await buildEditedPdf(snapshot, sources);
+  const srcDoc = await PDFDocument.load(flatSourceBytes, { ignoreEncryption: true });
+  const srcPages = srcDoc.getPages();
+  const outDoc = await PDFDocument.create();
+
+  if (snapshot.metadata.title.trim()) outDoc.setTitle(snapshot.metadata.title.trim());
+  if (snapshot.metadata.author.trim()) outDoc.setAuthor(snapshot.metadata.author.trim());
+  outDoc.setProducer('Folio PDF Editor');
+  outDoc.setCreator('Folio PDF Editor');
+
+  const { widthPt: sheetW, heightPt: sheetH, effectiveOrientation } = computeNupSheetSizePt(
+    opts.paperSize,
+    opts.orientation,
+    opts.pagesPerSheet
+  );
+  const { cols, rows } = computeNupGrid(opts.pagesPerSheet, effectiveOrientation);
+  const cells = computeNupCellRects(sheetW, sheetH, cols, rows, opts.marginPt, opts.gapPt);
+  const perSheet = cells.length;
+
+  for (let start = 0; start < srcPages.length; start += perSheet) {
+    const sheet = outDoc.addPage([sheetW, sheetH]);
+    sheet.drawRectangle({
+      x: 0,
+      y: 0,
+      width: sheetW,
+      height: sheetH,
+      color: rgb(1, 1, 1),
+    });
+
+    const slice = srcPages.slice(start, start + perSheet);
+    for (let i = 0; i < slice.length; i++) {
+      const srcPage = slice[i];
+      const cell = cells[i];
+      const embedded = await outDoc.embedPage(srcPage);
+      const fit = fitRectContain(
+        embedded.width,
+        embedded.height,
+        cell.x,
+        cell.y,
+        cell.width,
+        cell.height
+      );
+
+      if (opts.border) {
+        sheet.drawRectangle({
+          x: fit.x,
+          y: fit.y,
+          width: fit.width,
+          height: fit.height,
+          borderColor: rgb(0.75, 0.78, 0.84),
+          borderWidth: 0.6,
+        });
+      }
+
+      sheet.drawPage(embedded, {
+        x: fit.x,
+        y: fit.y,
+        width: fit.width,
+        height: fit.height,
+      });
+    }
+  }
+
+  return outDoc.save({ useObjectStreams: true });
+}
+

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from 'lucide-react';
 import { zipSync } from 'fflate';
 import type {
@@ -6,7 +6,10 @@ import type {
   CropInsets,
   DocumentMetadata,
   DocumentSnapshot,
+  LanguageMode,
+  NupOptions,
   PageNumberConfig,
+  PdfFormField,
   PdfPageItem,
   ScrollMode,
   SearchMatch,
@@ -17,10 +20,12 @@ import type {
   WatermarkConfig,
 } from './types/pdf';
 import {
+  alignAnnotations,
   clamp,
   computeSplitChunks,
   createId,
   deletePageItem,
+  distributeAnnotations,
   duplicatePageItem,
   formatBytes,
   getDisplayedPageSize,
@@ -31,11 +36,14 @@ import {
   rotatePageBy,
   sanitizeFilename,
   undoHistory,
+  type AlignDirection,
   type HistoryState,
 } from './utils/pdfOps';
 import {
   A4_PT,
+  applyPdfFormFields,
   buildEditedPdf,
+  buildNupPdfBytes,
   buildRasterizedPdfFromJpegs,
   buildTextToPdfBytes,
   createBlankPdfBytes,
@@ -44,6 +52,7 @@ import {
   DEFAULT_PAGE_NUMBERS,
   DEFAULT_WATERMARK,
   downloadBlob,
+  extractPdfFormFields,
   inspectPdfSource,
 } from './utils/pdfEngine';
 import {
@@ -53,35 +62,68 @@ import {
   searchDocumentText,
 } from './utils/pdfRenderer';
 import {
+  clearAllProjects,
   deleteProject,
+  duplicateProject,
   getActiveProjectId,
   listProjects,
   loadProject,
+  renameProject,
   saveProject,
   setActiveProjectId as persistActiveProjectId,
   type ProjectSummary,
 } from './utils/draftStorage';
+import { getTranslations } from './i18n/translations';
 import { DropScreen } from './components/DropScreen';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
 import { ContextBar } from './components/ContextBar';
 import { ThumbnailSidebar } from './components/ThumbnailSidebar';
 import { PageCanvas } from './components/PageCanvas';
-import { OrganizeGrid } from './components/OrganizeGrid';
-import { TableView } from './components/TableView';
-import { SignatureModal } from './components/SignatureModal';
-import { ToolsHubModal, type ToolActionId } from './components/ToolsHubModal';
-import { CropModal } from './components/CropModal';
-import { TextToPdfModal } from './components/TextToPdfModal';
-import { ComparePdfModal } from './components/ComparePdfModal';
-import {
-  ExportModal,
-  MetadataModal,
-  PageNumbersModal,
-  WatermarkModal,
-} from './components/DocumentToolModals';
+import type { ToolActionId } from './components/ToolsHubModal';
+
+const OrganizeGrid = lazy(() =>
+  import('./components/OrganizeGrid').then((m) => ({ default: m.OrganizeGrid }))
+);
+const TableView = lazy(() =>
+  import('./components/TableView').then((m) => ({ default: m.TableView }))
+);
+const SignatureModal = lazy(() =>
+  import('./components/SignatureModal').then((m) => ({ default: m.SignatureModal }))
+);
+const ToolsHubModal = lazy(() =>
+  import('./components/ToolsHubModal').then((m) => ({ default: m.ToolsHubModal }))
+);
+const CropModal = lazy(() =>
+  import('./components/CropModal').then((m) => ({ default: m.CropModal }))
+);
+const TextToPdfModal = lazy(() =>
+  import('./components/TextToPdfModal').then((m) => ({ default: m.TextToPdfModal }))
+);
+const ComparePdfModal = lazy(() =>
+  import('./components/ComparePdfModal').then((m) => ({ default: m.ComparePdfModal }))
+);
+const FormFieldsModal = lazy(() =>
+  import('./components/FormFieldsModal').then((m) => ({ default: m.FormFieldsModal }))
+);
+const NupModal = lazy(() =>
+  import('./components/NupModal').then((m) => ({ default: m.NupModal }))
+);
+const ExportModal = lazy(() =>
+  import('./components/DocumentToolModals').then((m) => ({ default: m.ExportModal }))
+);
+const MetadataModal = lazy(() =>
+  import('./components/DocumentToolModals').then((m) => ({ default: m.MetadataModal }))
+);
+const PageNumbersModal = lazy(() =>
+  import('./components/DocumentToolModals').then((m) => ({ default: m.PageNumbersModal }))
+);
+const WatermarkModal = lazy(() =>
+  import('./components/DocumentToolModals').then((m) => ({ default: m.WatermarkModal }))
+);
 
 const THEME_STORAGE_KEY = 'folio_theme_v1';
+const LANG_STORAGE_KEY = 'folio_lang_v1';
 
 const EMPTY_SNAPSHOT: DocumentSnapshot = {
   pages: [],
@@ -152,6 +194,18 @@ export default function App() {
     return 'light';
   });
 
+  const [lang, setLang] = useState<LanguageMode>(() => {
+    try {
+      const saved = localStorage.getItem(LANG_STORAGE_KEY);
+      if (saved === 'bn' || saved === 'en') return saved;
+    } catch {
+      // ignore
+    }
+    return 'en';
+  });
+
+  const t = useMemo(() => getTranslations(lang), [lang]);
+
   const [sources, setSources] = useState<Map<string, Uint8Array>>(() => new Map());
   const [history, setHistory] = useState<HistoryState>({
     past: [],
@@ -164,6 +218,7 @@ export default function App() {
   const [scrollMode, setScrollMode] = useState<ScrollMode>('single');
   const [activeTool, setActiveTool] = useState<ToolType>('select');
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+  const [selectedAnnIds, setSelectedAnnIds] = useState<string[]>([]);
   const [style, setStyle] = useState<ToolStyle>(DEFAULT_STYLE);
   const [zoom, setZoom] = useState<number>(1);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(
@@ -193,6 +248,9 @@ export default function App() {
   const [cropOpen, setCropOpen] = useState(false);
   const [textToPdfOpen, setTextToPdfOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [formsOpen, setFormsOpen] = useState(false);
+  const [formFields, setFormFields] = useState<PdfFormField[]>([]);
+  const [nupOpen, setNupOpen] = useState(false);
 
   const canvasViewportRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -212,6 +270,15 @@ export default function App() {
       // ignore
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    try {
+      localStorage.setItem(LANG_STORAGE_KEY, lang);
+    } catch {
+      // ignore
+    }
+  }, [lang]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -339,6 +406,7 @@ export default function App() {
     setFilename('document');
     setActivePageId('');
     setSelectedAnnId(null);
+    setSelectedAnnIds([]);
     setActiveProjectId(null);
     setSearchOpen(false);
     setSearchQuery('');
@@ -383,6 +451,7 @@ export default function App() {
         setActivePageId(saved.activePageId || saved.snapshot.pages[0].id);
         setActiveProjectId(targetId);
         setSelectedAnnId(null);
+        setSelectedAnnIds([]);
         setSearchOpen(false);
         setViewMode('edit');
         setActiveTool('select');
@@ -399,6 +468,31 @@ export default function App() {
     [activeProjectId, hasDocument, flushCurrentProject, showToast]
   );
 
+  const handleRenameProject = useCallback(
+    async (targetId: string, newName: string) => {
+      const clean = newName.trim() || 'untitled';
+      const next = await renameProject(targetId, clean);
+      setProjects(next);
+      if (targetId === activeProjectId) {
+        setFilename(clean);
+      }
+      showToast(t.projectRenamed);
+    },
+    [activeProjectId, showToast, t.projectRenamed]
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (targetId: string) => {
+      if (targetId === activeProjectId) {
+        await flushCurrentProject();
+      }
+      const next = await duplicateProject(targetId, createId('proj'));
+      setProjects(next);
+      showToast(t.projectDuplicated);
+    },
+    [activeProjectId, flushCurrentProject, showToast, t.projectDuplicated]
+  );
+
   const handleDeleteProject = useCallback(
     async (targetId: string) => {
       const next = await deleteProject(targetId);
@@ -406,10 +500,17 @@ export default function App() {
       if (targetId === activeProjectId) {
         await resetToDropScreen();
       }
-      showToast('Project removed');
+      showToast(t.projectRemoved);
     },
-    [activeProjectId, resetToDropScreen, showToast]
+    [activeProjectId, resetToDropScreen, showToast, t.projectRemoved]
   );
+
+  const handleClearAllProjects = useCallback(async () => {
+    await clearAllProjects();
+    setProjects([]);
+    await resetToDropScreen();
+    showToast(t.projectsCleared);
+  }, [resetToDropScreen, showToast, t.projectsCleared]);
 
   const loadSample = useCallback(async () => {
     setLoading(true);
@@ -736,10 +837,33 @@ export default function App() {
     [activePage, commit]
   );
 
+  const handleSelectAnnotation = useCallback((id: string | null, additive = false) => {
+    if (!id) {
+      setSelectedAnnId(null);
+      setSelectedAnnIds([]);
+      return;
+    }
+    if (additive) {
+      setSelectedAnnIds((prev) => {
+        const base = prev.length > 0 ? prev : selectedAnnId ? [selectedAnnId] : [];
+        const exists = base.includes(id);
+        const next = exists ? base.filter((x) => x !== id) : [...base, id];
+        setSelectedAnnId(next.length > 0 ? next[next.length - 1] : null);
+        return next;
+      });
+    } else {
+      setSelectedAnnId(id);
+      setSelectedAnnIds([id]);
+    }
+  }, [selectedAnnId]);
+
   const handleAddAnnotation = useCallback(
     (ann: Annotation, selectAfter = false) => {
       commit((prev) => ({ ...prev, annotations: [...prev.annotations, ann] }));
-      if (selectAfter) setSelectedAnnId(ann.id);
+      if (selectAfter) {
+        setSelectedAnnId(ann.id);
+        setSelectedAnnIds([ann.id]);
+      }
     },
     [commit]
   );
@@ -758,26 +882,75 @@ export default function App() {
     [commit, patchLive]
   );
 
+  const handleMoveAnnotations = useCallback(
+    (updates: Array<{ id: string; patch: Partial<Annotation> }>, recordHistory = true) => {
+      const patchMap = new Map(updates.map((u) => [u.id, u.patch]));
+      const updater = (prev: DocumentSnapshot): DocumentSnapshot => ({
+        ...prev,
+        annotations: prev.annotations.map((a) => {
+          const patch = patchMap.get(a.id);
+          return patch ? ({ ...a, ...patch } as Annotation) : a;
+        }),
+      });
+      if (recordHistory) commit(updater);
+      else patchLive(updater);
+    },
+    [commit, patchLive]
+  );
+
+  const handleAlignSelected = useCallback(
+    (dir: AlignDirection) => {
+      const ids = selectedAnnIds.length > 0 ? selectedAnnIds : selectedAnnId ? [selectedAnnId] : [];
+      if (ids.length === 0) return;
+      commit((prev) => ({
+        ...prev,
+        annotations: alignAnnotations(prev.annotations, ids, dir),
+      }));
+    },
+    [selectedAnnIds, selectedAnnId, commit]
+  );
+
+  const handleDistributeSelected = useCallback(
+    (axis: 'h' | 'v') => {
+      const ids = selectedAnnIds.length > 0 ? selectedAnnIds : selectedAnnId ? [selectedAnnId] : [];
+      if (ids.length < 3) return;
+      commit((prev) => ({
+        ...prev,
+        annotations: distributeAnnotations(prev.annotations, ids, axis),
+      }));
+    },
+    [selectedAnnIds, selectedAnnId, commit]
+  );
+
   const handleDeleteSelected = useCallback(() => {
-    if (!selectedAnnId) return;
+    const ids = selectedAnnIds.length > 0 ? selectedAnnIds : selectedAnnId ? [selectedAnnId] : [];
+    if (ids.length === 0) return;
+    const delSet = new Set(ids);
     commit((prev) => ({
       ...prev,
-      annotations: prev.annotations.filter((a) => a.id !== selectedAnnId),
+      annotations: prev.annotations.filter((a) => !delSet.has(a.id)),
     }));
     setSelectedAnnId(null);
-  }, [selectedAnnId, commit]);
+    setSelectedAnnIds([]);
+  }, [selectedAnnIds, selectedAnnId, commit]);
 
   const handleDuplicateSelected = useCallback(() => {
-    if (!selectedAnnotation) return;
-    const copy: Annotation = {
-      ...selectedAnnotation,
+    const ids = selectedAnnIds.length > 0 ? selectedAnnIds : selectedAnnId ? [selectedAnnId] : [];
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const originals = doc.annotations.filter((a) => idSet.has(a.id));
+    if (originals.length === 0) return;
+    const copies: Annotation[] = originals.map((orig) => ({
+      ...orig,
       id: createId('dup'),
-      x: clamp(selectedAnnotation.x + 0.025, 0, Math.max(0, 1 - selectedAnnotation.w)),
-      y: clamp(selectedAnnotation.y + 0.025, 0, Math.max(0, 1 - selectedAnnotation.h)),
-    };
-    commit((prev) => ({ ...prev, annotations: [...prev.annotations, copy] }));
-    setSelectedAnnId(copy.id);
-  }, [selectedAnnotation, commit]);
+      x: clamp(orig.x + 0.025, 0, Math.max(0, 1 - orig.w)),
+      y: clamp(orig.y + 0.025, 0, Math.max(0, 1 - orig.h)),
+    }));
+    commit((prev) => ({ ...prev, annotations: [...prev.annotations, ...copies] }));
+    const nextIds = copies.map((c) => c.id);
+    setSelectedAnnIds(nextIds);
+    setSelectedAnnId(nextIds[nextIds.length - 1] ?? null);
+  }, [selectedAnnIds, selectedAnnId, doc.annotations, commit]);
 
   const handleAddBlankPage = useCallback(() => {
     const refPage = activePage ?? { widthPt: A4_PT.width, heightPt: A4_PT.height };
@@ -994,6 +1167,9 @@ export default function App() {
         case 'compare':
           setCompareOpen(true);
           break;
+        case 'nup':
+          setNupOpen(true);
+          break;
         case 'extract': {
           const idx = doc.pages.findIndex((p) => p.id === activePage?.id);
           if (idx >= 0) handleExtractPages([idx]);
@@ -1002,16 +1178,104 @@ export default function App() {
         case 'addBlank':
           handleAddBlankPage();
           break;
-        case 'search':
-          setViewMode('edit');
-          setSearchOpen(true);
+        case 'forms':
+          extractPdfFormFields(sources)
+            .then((fields) => {
+              setFormFields(fields);
+              setFormsOpen(true);
+            })
+            .catch(() => {
+              setFormFields([]);
+              setFormsOpen(true);
+            });
           break;
         case 'metadata':
           setMetadataOpen(true);
           break;
       }
     },
-    [promptFilePicker, openFiles, commit, showToast, doc.pages, activePage?.id, handleExtractPages, handleAddBlankPage]
+    [promptFilePicker, openFiles, commit, showToast, doc.pages, activePage?.id, handleExtractPages, handleAddBlankPage, sources]
+  );
+
+  const handleOpenNupAsNew = useCallback(
+    async (opts: NupOptions) => {
+      setExportBusy(true);
+      try {
+        const bytes = await buildNupPdfBytes(doc, sources, opts);
+        const sourceKey = createId('nup');
+        const newPages = await inspectPdfSource(bytes, sourceKey);
+        await flushCurrentProject();
+        clearPdfRendererCache();
+        const nextSources = new Map([[sourceKey, bytes]]);
+        const nextName = `${filename}-${opts.pagesPerSheet}up-${opts.paperSize}`;
+        const nextSnap: DocumentSnapshot = {
+          pages: newPages,
+          annotations: [],
+          watermark: DEFAULT_WATERMARK,
+          pageNumbers: DEFAULT_PAGE_NUMBERS,
+          metadata: { ...DEFAULT_METADATA, title: nextName },
+        };
+        const newProjId = createId('proj');
+        const vpW = window.innerWidth >= 900 ? window.innerWidth - 260 : window.innerWidth - 32;
+        const firstW = newPages[0] ? getDisplayedPageSize(newPages[0]).width : A4_PT.width;
+        const nextZoom = clamp(+(Math.min(vpW, 920) / firstW).toFixed(2), 0.4, 1.15);
+        setSources(nextSources);
+        setHistory({ past: [], present: nextSnap, future: [] });
+        setFilename(nextName);
+        setActivePageId(newPages[0]?.id ?? '');
+        setActiveProjectId(newProjId);
+        setSelectedAnnId(null);
+        setSelectedAnnIds([]);
+        setViewMode('edit');
+        setActiveTool('select');
+        setZoom(nextZoom);
+        const updated = await saveProject(newProjId, nextName, newPages[0]?.id ?? '', nextSnap, nextSources);
+        if (updated.length > 0) setProjects(updated);
+        setNupOpen(false);
+        showToast(t.nupCreated);
+      } catch {
+        showToast('Export failed');
+      } finally {
+        setExportBusy(false);
+      }
+    },
+    [doc, sources, flushCurrentProject, filename, showToast, t.nupCreated]
+  );
+
+  const handleDownloadNup = useCallback(
+    async (opts: NupOptions) => {
+      setExportBusy(true);
+      try {
+        const bytes = await buildNupPdfBytes(doc, sources, opts);
+        const outName = sanitizeFilename(`${filename}-${opts.pagesPerSheet}up-${opts.paperSize}`, 'pdf');
+        downloadBlob(bytes, outName);
+        setNupOpen(false);
+        showToast(`PDF exported (${formatBytes(bytes.byteLength)})`);
+      } catch {
+        showToast('Export failed');
+      } finally {
+        setExportBusy(false);
+      }
+    },
+    [doc, sources, filename, showToast]
+  );
+
+  const handleApplyFormFields = useCallback(
+    async (updated: PdfFormField[]) => {
+      setLoading(true);
+      try {
+        const nextSources = await applyPdfFormFields(sources, updated);
+        clearPdfRendererCache();
+        setSources(nextSources);
+        setFormFields(updated);
+        showToast(t.formsApplied);
+      } catch {
+        showToast('Could not apply form fields');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [sources, showToast, t.formsApplied]
   );
 
   const jumpToPage = useCallback(
@@ -1055,7 +1319,7 @@ export default function App() {
       }
       if (isEditingInput) return;
 
-      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnId) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && (selectedAnnIds.length > 0 || selectedAnnId)) {
         e.preventDefault();
         handleDeleteSelected();
         return;
@@ -1070,7 +1334,9 @@ export default function App() {
           toolsOpen ||
           cropOpen ||
           textToPdfOpen ||
-          compareOpen;
+          compareOpen ||
+          formsOpen ||
+          nupOpen;
         if (anyModalOpen) {
           setSignatureOpen(false);
           setWatermarkOpen(false);
@@ -1081,6 +1347,8 @@ export default function App() {
           setCropOpen(false);
           setTextToPdfOpen(false);
           setCompareOpen(false);
+          setFormsOpen(false);
+          setNupOpen(false);
           return;
         }
         if (searchOpen) {
@@ -1088,32 +1356,43 @@ export default function App() {
           return;
         }
         setSelectedAnnId(null);
+        setSelectedAnnIds([]);
         setActiveTool('select');
         return;
       }
-      if (selectedAnnotation && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      if (
+        (selectedAnnIds.length > 0 || selectedAnnotation) &&
+        ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
+      ) {
         e.preventDefault();
         const step = e.shiftKey ? 0.02 : 0.005;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        handleUpdateAnnotation(
-          selectedAnnotation.id,
-          {
-            x: clamp(selectedAnnotation.x + dx, 0, Math.max(0, 1 - selectedAnnotation.w)),
-            y: clamp(selectedAnnotation.y + dy, 0, Math.max(0, 1 - selectedAnnotation.h)),
-          },
-          true
-        );
+        const ids =
+          selectedAnnIds.length > 0 ? selectedAnnIds : selectedAnnotation ? [selectedAnnotation.id] : [];
+        const idSet = new Set(ids);
+        const updates = doc.annotations
+          .filter((a) => idSet.has(a.id))
+          .map((a) => ({
+            id: a.id,
+            patch: {
+              x: clamp(a.x + dx, 0, Math.max(0, 1 - a.w)),
+              y: clamp(a.y + dy, 0, Math.max(0, 1 - a.h)),
+            },
+          }));
+        if (updates.length > 0) handleMoveAnnotations(updates, true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     hasDocument,
+    doc.annotations,
     selectedAnnId,
+    selectedAnnIds,
     selectedAnnotation,
     handleDeleteSelected,
-    handleUpdateAnnotation,
+    handleMoveAnnotations,
     signatureOpen,
     watermarkOpen,
     pageNumbersOpen,
@@ -1123,6 +1402,8 @@ export default function App() {
     cropOpen,
     textToPdfOpen,
     compareOpen,
+    formsOpen,
+    nupOpen,
     searchOpen,
   ]);
 
@@ -1134,20 +1415,34 @@ export default function App() {
           onCreateBlank={createBlank}
           onLoadSample={loadSample}
           onOpenTextToPdf={() => setTextToPdfOpen(true)}
+          onOpenNup={() =>
+            promptFilePicker('application/pdf,.pdf,image/png,image/jpeg,image/webp', true, async (files) => {
+              await openFiles(files, 'open');
+              setNupOpen(true);
+            })
+          }
           projects={projects}
           onSelectProject={handleSwitchProject}
+          onRenameProject={handleRenameProject}
+          onDuplicateProject={handleDuplicateProject}
           onDeleteProject={handleDeleteProject}
+          onClearAllProjects={handleClearAllProjects}
           theme={theme}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+          lang={lang}
+          onToggleLang={() => setLang((prev) => (prev === 'en' ? 'bn' : 'en'))}
+          t={t}
           loading={loading}
           error={error}
         />
-        <TextToPdfModal
-          open={textToPdfOpen}
-          onClose={() => setTextToPdfOpen(false)}
-          onCreate={handleTextToPdf}
-          hasExistingDoc={false}
-        />
+        <Suspense fallback={null}>
+          <TextToPdfModal
+            open={textToPdfOpen}
+            onClose={() => setTextToPdfOpen(false)}
+            onCreate={handleTextToPdf}
+            hasExistingDoc={false}
+          />
+        </Suspense>
       </>
     );
   }
@@ -1173,7 +1468,10 @@ export default function App() {
         scrollMode={scrollMode}
         onScrollModeChange={setScrollMode}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        lang={lang}
+        onToggleLang={() => setLang((prev) => (prev === 'en' ? 'bn' : 'en'))}
+        t={t}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         canUndo={history.past.length > 0}
@@ -1186,7 +1484,10 @@ export default function App() {
         projects={projects}
         activeProjectId={activeProjectId}
         onSelectProject={handleSwitchProject}
+        onRenameProject={handleRenameProject}
+        onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
+        onClearAllProjects={handleClearAllProjects}
         onNewProject={handleNewProject}
         onOpenSearch={() => setSearchOpen((v) => !v)}
         onOpenTools={() => setToolsOpen(true)}
@@ -1201,8 +1502,8 @@ export default function App() {
             autoFocus
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Find in PDF..."
-            aria-label="Find in PDF"
+            placeholder={t.findInPdf}
+            aria-label={t.findInPdf}
             className="h-7 w-56 sm:w-72 px-2.5 rounded-md bg-[#F3F4F6] dark:bg-[#181E2E] text-xs text-[#111318] dark:text-[#F1F5F9] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/40"
           />
           <span className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#94A3B8]">
@@ -1254,11 +1555,14 @@ export default function App() {
           <ContextBar
             activeTool={activeTool}
             selected={selectedAnnotation}
+            selectedCount={selectedAnnIds.length > 0 ? selectedAnnIds.length : selectedAnnotation ? 1 : 0}
             style={style}
             onStyleChange={(patch) => setStyle((s) => ({ ...s, ...patch }))}
             onUpdateSelected={(patch) => {
               if (selectedAnnId) handleUpdateAnnotation(selectedAnnId, patch, true);
             }}
+            onAlign={handleAlignSelected}
+            onDistribute={handleDistributeSelected}
             onReorderLayer={(dir) => {
               if (!selectedAnnId) return;
               commit((prev) => ({
@@ -1268,17 +1572,22 @@ export default function App() {
             }}
             onDuplicateSelected={handleDuplicateSelected}
             onDeleteSelected={handleDeleteSelected}
+            t={t}
           />
 
           <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden relative">
             <ToolRail
               activeTool={activeTool}
-              onSelectTool={(t) => {
-                setActiveTool(t);
-                if (t !== 'select') setSelectedAnnId(null);
+              onSelectTool={(tool) => {
+                setActiveTool(tool);
+                if (tool !== 'select') {
+                  setSelectedAnnId(null);
+                  setSelectedAnnIds([]);
+                }
               }}
               onInsertImage={handleInsertImageOnPage}
               onOpenSignature={() => setSignatureOpen(true)}
+              t={t}
             />
 
             {sidebarOpen && (
@@ -1347,12 +1656,14 @@ export default function App() {
                           style={style}
                           annotations={annotationsByPage.get(pg.id) ?? []}
                           selectedId={selectedAnnId}
+                          selectedIds={selectedAnnIds}
                           watermark={doc.watermark}
                           pageNumbers={doc.pageNumbers}
                           searchMatches={matchesByPage.get(pg.id) ?? []}
-                          onSelectAnnotation={setSelectedAnnId}
+                          onSelectAnnotation={handleSelectAnnotation}
                           onAddAnnotation={handleAddAnnotation}
                           onUpdateAnnotation={handleUpdateAnnotation}
+                          onMoveAnnotations={handleMoveAnnotations}
                           onToolDone={() => setActiveTool('select')}
                           onActivatePage={() => setActivePageId(pg.id)}
                         />
@@ -1401,173 +1712,214 @@ export default function App() {
         </>
       )}
 
-      {viewMode === 'organize' && (
-        <OrganizeGrid
-          pages={doc.pages}
-          sources={sources}
-          activePageId={activePage?.id ?? ''}
-          onEditPage={(id) => {
-            setActivePageId(id);
-            setViewMode('edit');
-          }}
-          onReorder={(from, to) =>
-            commit((prev) => ({ ...prev, pages: reorderPages(prev.pages, from, to) }))
-          }
-          onRotate={(id, delta) =>
-            commit((prev) => ({ ...prev, pages: rotatePageBy(prev.pages, id, delta) }))
-          }
-          onRotateAll={(delta) =>
-            commit((prev) => ({
-              ...prev,
-              pages: prev.pages.map((p) => ({ ...p, rotation: (p.rotation + delta + 360) % 360 })),
-            }))
-          }
-          onDuplicate={(id) =>
-            commit((prev) => {
-              const res = duplicatePageItem(prev.pages, prev.annotations, id);
-              return { ...prev, pages: res.pages, annotations: res.annotations };
-            })
-          }
-          onDelete={(id) =>
-            commit((prev) => {
-              const res = deletePageItem(prev.pages, prev.annotations, id);
-              return { ...prev, pages: res.pages, annotations: res.annotations };
-            })
-          }
-          onBulkRotate={(ids, delta) =>
-            commit((prev) => {
-              let next = prev.pages;
-              ids.forEach((id) => {
-                next = rotatePageBy(next, id, delta);
-              });
-              return { ...prev, pages: next };
-            })
-          }
-          onBulkDelete={(ids) =>
-            commit((prev) => {
-              const remaining = prev.pages.filter((p) => !ids.includes(p.id));
-              if (remaining.length === 0) return prev;
-              return {
+      <Suspense fallback={null}>
+        {viewMode === 'organize' && (
+          <OrganizeGrid
+            pages={doc.pages}
+            sources={sources}
+            activePageId={activePage?.id ?? ''}
+            onEditPage={(id) => {
+              setActivePageId(id);
+              setViewMode('edit');
+            }}
+            onReorder={(from, to) =>
+              commit((prev) => ({ ...prev, pages: reorderPages(prev.pages, from, to) }))
+            }
+            onRotate={(id, delta) =>
+              commit((prev) => ({ ...prev, pages: rotatePageBy(prev.pages, id, delta) }))
+            }
+            onRotateAll={(delta) =>
+              commit((prev) => ({
                 ...prev,
-                pages: remaining,
-                annotations: prev.annotations.filter((a) => !ids.includes(a.pageId)),
-              };
-            })
-          }
-          onExtractSelected={handleExtractPages}
-          onAddBlank={handleAddBlankPage}
-          onMergePdf={() =>
-            promptFilePicker('application/pdf,.pdf', true, (files) => openFiles(files, 'merge'))
-          }
-          onAddImagePage={() =>
-            promptFilePicker('image/png,image/jpeg,image/webp', true, (files) => openFiles(files, 'images'))
-          }
-        />
-      )}
+                pages: prev.pages.map((p) => ({ ...p, rotation: (p.rotation + delta + 360) % 360 })),
+              }))
+            }
+            onDuplicate={(id) =>
+              commit((prev) => {
+                const res = duplicatePageItem(prev.pages, prev.annotations, id);
+                return { ...prev, pages: res.pages, annotations: res.annotations };
+              })
+            }
+            onDelete={(id) =>
+              commit((prev) => {
+                const res = deletePageItem(prev.pages, prev.annotations, id);
+                return { ...prev, pages: res.pages, annotations: res.annotations };
+              })
+            }
+            onBulkRotate={(ids, delta) =>
+              commit((prev) => {
+                let next = prev.pages;
+                ids.forEach((id) => {
+                  next = rotatePageBy(next, id, delta);
+                });
+                return { ...prev, pages: next };
+              })
+            }
+            onBulkDelete={(ids) =>
+              commit((prev) => {
+                const remaining = prev.pages.filter((p) => !ids.includes(p.id));
+                if (remaining.length === 0) return prev;
+                return {
+                  ...prev,
+                  pages: remaining,
+                  annotations: prev.annotations.filter((a) => !ids.includes(a.pageId)),
+                };
+              })
+            }
+            onExtractSelected={handleExtractPages}
+            onAddBlank={handleAddBlankPage}
+            onMergePdf={() =>
+              promptFilePicker('application/pdf,.pdf', true, (files) => openFiles(files, 'merge'))
+            }
+            onAddImagePage={() =>
+              promptFilePicker('image/png,image/jpeg,image/webp', true, (files) => openFiles(files, 'images'))
+            }
+          />
+        )}
 
-      {viewMode === 'table' && (
-        <TableView
-          pages={doc.pages}
-          sources={sources}
-          annotations={doc.annotations}
-          onOpenPage={(id) => {
-            setActivePageId(id);
-            setViewMode('edit');
-          }}
-          onRotate={(id) =>
-            commit((prev) => ({ ...prev, pages: rotatePageBy(prev.pages, id, 90) }))
-          }
-          onDuplicate={(id) =>
-            commit((prev) => {
-              const res = duplicatePageItem(prev.pages, prev.annotations, id);
-              return { ...prev, pages: res.pages, annotations: res.annotations };
-            })
-          }
-          onDelete={(id) =>
-            commit((prev) => {
-              const res = deletePageItem(prev.pages, prev.annotations, id);
-              return { ...prev, pages: res.pages, annotations: res.annotations };
-            })
-          }
-          onExtract={(idx) => handleExtractPages([idx])}
-        />
-      )}
+        {viewMode === 'table' && (
+          <TableView
+            pages={doc.pages}
+            sources={sources}
+            annotations={doc.annotations}
+            onOpenPage={(id) => {
+              setActivePageId(id);
+              setViewMode('edit');
+            }}
+            onRotate={(id) =>
+              commit((prev) => ({ ...prev, pages: rotatePageBy(prev.pages, id, 90) }))
+            }
+            onDuplicate={(id) =>
+              commit((prev) => {
+                const res = duplicatePageItem(prev.pages, prev.annotations, id);
+                return { ...prev, pages: res.pages, annotations: res.annotations };
+              })
+            }
+            onDelete={(id) =>
+              commit((prev) => {
+                const res = deletePageItem(prev.pages, prev.annotations, id);
+                return { ...prev, pages: res.pages, annotations: res.annotations };
+              })
+            }
+            onExtract={(idx) => handleExtractPages([idx])}
+          />
+        )}
 
-      {/* Modals */}
-      <ToolsHubModal
-        open={toolsOpen}
-        onClose={() => setToolsOpen(false)}
-        onSelect={handleToolsAction}
-      />
-      <CropModal
-        open={cropOpen}
-        initial={activePage?.crop}
-        onClose={() => setCropOpen(false)}
-        onApply={(crop: CropInsets | undefined, applyAll: boolean) => {
-          commit((prev) => ({
-            ...prev,
-            pages: prev.pages.map((p) =>
-              applyAll || p.id === activePage?.id ? { ...p, crop } : p
-            ),
-          }));
-          showToast(crop ? 'Crop applied' : 'Crop cleared');
-        }}
-      />
-      <TextToPdfModal
-        open={textToPdfOpen}
-        onClose={() => setTextToPdfOpen(false)}
-        onCreate={handleTextToPdf}
-        hasExistingDoc={hasDocument}
-      />
-      <ComparePdfModal
-        open={compareOpen}
-        pages={doc.pages}
-        sources={sources}
-        onClose={() => setCompareOpen(false)}
-      />
-      <SignatureModal
-        open={signatureOpen}
-        onClose={() => setSignatureOpen(false)}
-        onPlace={handlePlaceSignature}
-      />
-      <WatermarkModal
-        open={watermarkOpen}
-        value={doc.watermark}
-        onClose={() => setWatermarkOpen(false)}
-        onApply={(cfg: WatermarkConfig) => {
-          commit((prev) => ({ ...prev, watermark: cfg }));
-          showToast(cfg.enabled ? 'Watermark applied' : 'Watermark removed');
-        }}
-      />
-      <PageNumbersModal
-        open={pageNumbersOpen}
-        value={doc.pageNumbers}
-        onClose={() => setPageNumbersOpen(false)}
-        onApply={(cfg: PageNumberConfig) => {
-          commit((prev) => ({ ...prev, pageNumbers: cfg }));
-          showToast(cfg.enabled ? 'Page numbers applied' : 'Page numbers removed');
-        }}
-      />
-      <MetadataModal
-        open={metadataOpen}
-        value={doc.metadata}
-        onClose={() => setMetadataOpen(false)}
-        onApply={(metadata: DocumentMetadata) => {
-          commit((prev) => ({ ...prev, metadata }));
-          showToast('Metadata updated');
-        }}
-      />
-      <ExportModal
-        open={exportOpen}
-        filename={filename}
-        totalPages={doc.pages.length}
-        busy={exportBusy}
-        onClose={() => setExportOpen(false)}
-        onDownloadPdf={handleDownloadPdf}
-        onSplitChunkZip={handleSplitChunkZip}
-        onExportImagesZip={handleExportImagesZip}
-        onExportText={handleExportText}
-      />
+        {/* Modals */}
+        {toolsOpen && (
+          <ToolsHubModal
+            open={toolsOpen}
+            onClose={() => setToolsOpen(false)}
+            onSelect={handleToolsAction}
+          />
+        )}
+        {formsOpen && (
+          <FormFieldsModal
+            open={formsOpen}
+            fields={formFields}
+            onClose={() => setFormsOpen(false)}
+            onApply={handleApplyFormFields}
+            t={t}
+          />
+        )}
+        {cropOpen && (
+          <CropModal
+            open={cropOpen}
+            initial={activePage?.crop}
+            onClose={() => setCropOpen(false)}
+            onApply={(crop: CropInsets | undefined, applyAll: boolean) => {
+              commit((prev) => ({
+                ...prev,
+                pages: prev.pages.map((p) =>
+                  applyAll || p.id === activePage?.id ? { ...p, crop } : p
+                ),
+              }));
+              showToast(crop ? 'Crop applied' : 'Crop cleared');
+            }}
+          />
+        )}
+        {textToPdfOpen && (
+          <TextToPdfModal
+            open={textToPdfOpen}
+            onClose={() => setTextToPdfOpen(false)}
+            onCreate={handleTextToPdf}
+            hasExistingDoc={hasDocument}
+          />
+        )}
+        {compareOpen && (
+          <ComparePdfModal
+            open={compareOpen}
+            pages={doc.pages}
+            sources={sources}
+            onClose={() => setCompareOpen(false)}
+          />
+        )}
+        {signatureOpen && (
+          <SignatureModal
+            open={signatureOpen}
+            onClose={() => setSignatureOpen(false)}
+            onPlace={handlePlaceSignature}
+          />
+        )}
+        {watermarkOpen && (
+          <WatermarkModal
+            open={watermarkOpen}
+            value={doc.watermark}
+            onClose={() => setWatermarkOpen(false)}
+            onApply={(cfg: WatermarkConfig) => {
+              commit((prev) => ({ ...prev, watermark: cfg }));
+              showToast(cfg.enabled ? 'Watermark applied' : 'Watermark removed');
+            }}
+          />
+        )}
+        {pageNumbersOpen && (
+          <PageNumbersModal
+            open={pageNumbersOpen}
+            value={doc.pageNumbers}
+            onClose={() => setPageNumbersOpen(false)}
+            onApply={(cfg: PageNumberConfig) => {
+              commit((prev) => ({ ...prev, pageNumbers: cfg }));
+              showToast(cfg.enabled ? 'Page numbers applied' : 'Page numbers removed');
+            }}
+          />
+        )}
+        {metadataOpen && (
+          <MetadataModal
+            open={metadataOpen}
+            value={doc.metadata}
+            onClose={() => setMetadataOpen(false)}
+            onApply={(metadata: DocumentMetadata) => {
+              commit((prev) => ({ ...prev, metadata }));
+              showToast('Metadata updated');
+            }}
+          />
+        )}
+        {nupOpen && (
+          <NupModal
+            open={nupOpen}
+            totalPages={doc.pages.length}
+            busy={exportBusy}
+            onClose={() => setNupOpen(false)}
+            onOpenAsNew={handleOpenNupAsNew}
+            onDownload={handleDownloadNup}
+            t={t}
+          />
+        )}
+        {exportOpen && (
+          <ExportModal
+            open={exportOpen}
+            filename={filename}
+            totalPages={doc.pages.length}
+            busy={exportBusy}
+            onClose={() => setExportOpen(false)}
+            onDownloadPdf={handleDownloadPdf}
+            onSplitChunkZip={handleSplitChunkZip}
+            onExportImagesZip={handleExportImagesZip}
+            onExportText={handleExportText}
+            onOpenNup={() => setNupOpen(true)}
+          />
+        )}
+      </Suspense>
 
       {toast && (
         <div

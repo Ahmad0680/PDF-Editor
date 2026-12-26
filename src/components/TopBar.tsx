@@ -19,8 +19,9 @@ import {
   Table2,
   Undo2,
 } from 'lucide-react';
-import type { ScrollMode, ThemeMode, ViewMode } from '../types/pdf';
+import type { LanguageMode, ScrollMode, ThemeMode, ViewMode } from '../types/pdf';
 import type { ProjectSummary } from '../utils/draftStorage';
+import type { TranslationDict } from '../i18n/translations';
 import { ProjectsDropdown } from './ProjectsDropdown';
 
 interface TopBarProps {
@@ -32,6 +33,9 @@ interface TopBarProps {
   onScrollModeChange: (mode: ScrollMode) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  lang: LanguageMode;
+  onToggleLang: () => void;
+  t: TranslationDict;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   canUndo: boolean;
@@ -44,7 +48,10 @@ interface TopBarProps {
   projects: ProjectSummary[];
   activeProjectId: string | null;
   onSelectProject: (id: string) => void;
+  onRenameProject: (id: string, newName: string) => void;
+  onDuplicateProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
+  onClearAllProjects: () => void;
   onNewProject: () => void;
   onOpenSearch: () => void;
   onOpenTools: () => void;
@@ -60,6 +67,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onScrollModeChange,
   theme,
   onToggleTheme,
+  lang,
+  onToggleLang,
+  t,
   sidebarOpen,
   onToggleSidebar,
   canUndo,
@@ -72,7 +82,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   projects,
   activeProjectId,
   onSelectProject,
+  onRenameProject,
+  onDuplicateProject,
   onDeleteProject,
+  onClearAllProjects,
   onNewProject,
   onOpenSearch,
   onOpenTools,
@@ -116,19 +129,23 @@ export const TopBar: React.FC<TopBarProps> = ({
           projects={projects}
           activeProjectId={activeProjectId}
           onSelectProject={onSelectProject}
+          onRenameProject={onRenameProject}
+          onDuplicateProject={onDuplicateProject}
           onDeleteProject={onDeleteProject}
+          onClearAll={onClearAllProjects}
           onNewProject={onNewProject}
+          t={t}
         />
 
         <button
           type="button"
           onClick={onNewProject}
-          aria-label="New project"
-          title="New project"
+          aria-label={t.newProject}
+          title={t.newProject}
           className="hidden sm:flex h-9 px-2 lg:px-2.5 rounded-lg border border-[#E2E4E9] dark:border-[#242C40] bg-white dark:bg-[#181E2E] hover:bg-[#F9FAFB] dark:hover:bg-[#242C40] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <FilePlus2 className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
-          <span className="hidden lg:inline">New project</span>
+          <span className="hidden lg:inline">{t.newProject}</span>
         </button>
 
         <span className="hidden 2xl:block h-5 w-px bg-[#E2E4E9] dark:bg-[#1E2536] mx-0.5 shrink-0" aria-hidden="true" />
@@ -165,7 +182,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <PenTool className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Edit</span>
+            <span className="hidden sm:inline">{t.edit}</span>
           </button>
           <button
             type="button"
@@ -179,7 +196,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Organize</span>
+            <span className="hidden sm:inline">{t.organize}</span>
           </button>
           <button
             type="button"
@@ -193,7 +210,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }`}
           >
             <Table2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Table</span>
+            <span className="hidden sm:inline">{t.table}</span>
           </button>
         </div>
 
@@ -287,9 +304,19 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
+          onClick={onToggleLang}
+          aria-label={lang === 'en' ? 'Switch to Bangla' : 'Switch to English'}
+          title={lang === 'en' ? 'বাংলা' : 'English'}
+          className="hidden sm:flex h-8 px-2 rounded-lg items-center justify-center text-xs font-semibold text-[#4B5563] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          {lang === 'en' ? 'বাং' : 'EN'}
+        </button>
+
+        <button
+          type="button"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          title="Theme"
+          title={t.theme}
           className="h-8 w-8 rounded-lg flex items-center justify-center text-[#4B5563] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] cursor-pointer"
         >
           {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -298,11 +325,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           type="button"
           onClick={onOpenTools}
-          aria-label="Tools"
+          aria-label={t.tools}
           className="h-9 px-2.5 sm:px-3 rounded-lg border border-[#E2E4E9] dark:border-[#242C40] bg-white dark:bg-[#181E2E] hover:bg-[#F9FAFB] dark:hover:bg-[#242C40] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Grid2x2 className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
-          <span className="hidden sm:inline">Tools</span>
+          <span className="hidden sm:inline">{t.tools}</span>
         </button>
 
         <button
@@ -311,7 +338,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="h-9 px-2.5 sm:px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Download className="w-4 h-4" />
-          <span className="hidden sm:inline">Export</span>
+          <span className="hidden sm:inline">{t.export}</span>
         </button>
       </div>
     </header>

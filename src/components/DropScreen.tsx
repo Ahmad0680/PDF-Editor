@@ -4,14 +4,16 @@ import {
   Files,
   FileText,
   ImagePlus,
+  LayoutGrid,
   Moon,
   Sparkles,
   Sun,
   Type,
   Upload,
 } from 'lucide-react';
-import type { ThemeMode } from '../types/pdf';
+import type { LanguageMode, ThemeMode } from '../types/pdf';
 import type { ProjectSummary } from '../utils/draftStorage';
+import type { TranslationDict } from '../i18n/translations';
 import { ProjectsDropdown } from './ProjectsDropdown';
 
 interface DropScreenProps {
@@ -19,11 +21,18 @@ interface DropScreenProps {
   onCreateBlank: () => void;
   onLoadSample: () => void;
   onOpenTextToPdf: () => void;
+  onOpenNup?: () => void;
   projects: ProjectSummary[];
   onSelectProject: (id: string) => void;
+  onRenameProject: (id: string, newName: string) => void;
+  onDuplicateProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
+  onClearAllProjects: () => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  lang: LanguageMode;
+  onToggleLang: () => void;
+  t: TranslationDict;
   loading: boolean;
   error: string | null;
 }
@@ -33,11 +42,18 @@ export const DropScreen: React.FC<DropScreenProps> = ({
   onCreateBlank,
   onLoadSample,
   onOpenTextToPdf,
+  onOpenNup,
   projects,
   onSelectProject,
+  onRenameProject,
+  onDuplicateProject,
   onDeleteProject,
+  onClearAllProjects,
   theme,
   onToggleTheme,
+  lang,
+  onToggleLang,
+  t,
   loading,
   error,
 }) => {
@@ -89,19 +105,33 @@ export const DropScreen: React.FC<DropScreenProps> = ({
               projects={projects}
               activeProjectId={null}
               onSelectProject={onSelectProject}
+              onRenameProject={onRenameProject}
+              onDuplicateProject={onDuplicateProject}
               onDeleteProject={onDeleteProject}
+              onClearAll={onClearAllProjects}
               onNewProject={() => triggerInput('application/pdf,.pdf', true, 'open')}
+              t={t}
             />
           )}
         </div>
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          className="h-9 w-9 rounded-lg flex items-center justify-center text-[#4B5563] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] transition-colors cursor-pointer"
-        >
-          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onToggleLang}
+            aria-label={lang === 'en' ? 'Switch to Bangla' : 'Switch to English'}
+            className="h-9 px-2.5 rounded-lg text-xs font-semibold text-[#4B5563] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] transition-colors cursor-pointer"
+          >
+            {lang === 'en' ? 'বাং' : 'EN'}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="h-9 w-9 rounded-lg flex items-center justify-center text-[#4B5563] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] transition-colors cursor-pointer"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center p-6">
@@ -121,11 +151,11 @@ export const DropScreen: React.FC<DropScreenProps> = ({
             </div>
             <div className="text-center">
               <h1 className="text-xl font-semibold tracking-tight text-[#111318] dark:text-[#F1F5F9]">
-                {loading ? 'Opening document...' : 'Drop PDF'}
+                {loading ? t.opening : t.dropPdf}
               </h1>
             </div>
             <span className="mt-1 px-5 py-2.5 text-sm font-medium text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap">
-              Open PDF
+              {t.openPdf}
             </span>
           </button>
 
@@ -146,7 +176,7 @@ export const DropScreen: React.FC<DropScreenProps> = ({
               className="px-4 py-2 rounded-lg bg-white dark:bg-[#111520] border border-[#E2E4E9] dark:border-[#1E2536] hover:border-[#CBD0DA] dark:hover:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#181E2E] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Files className="w-4 h-4 text-[#4B5563] dark:text-[#94A3B8]" />
-              Merge
+              {t.merge}
             </button>
             <button
               type="button"
@@ -155,7 +185,7 @@ export const DropScreen: React.FC<DropScreenProps> = ({
               className="px-4 py-2 rounded-lg bg-white dark:bg-[#111520] border border-[#E2E4E9] dark:border-[#1E2536] hover:border-[#CBD0DA] dark:hover:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#181E2E] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ImagePlus className="w-4 h-4 text-[#4B5563] dark:text-[#94A3B8]" />
-              Images to PDF
+              {t.imagesToPdf}
             </button>
             <button
               type="button"
@@ -164,8 +194,19 @@ export const DropScreen: React.FC<DropScreenProps> = ({
               className="px-4 py-2 rounded-lg bg-white dark:bg-[#111520] border border-[#E2E4E9] dark:border-[#1E2536] hover:border-[#CBD0DA] dark:hover:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#181E2E] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Type className="w-4 h-4 text-[#4B5563] dark:text-[#94A3B8]" />
-              Text to PDF
+              {t.textToPdf}
             </button>
+            {onOpenNup && (
+              <button
+                type="button"
+                onClick={onOpenNup}
+                disabled={loading}
+                className="px-4 py-2 rounded-lg bg-white dark:bg-[#111520] border border-[#E2E4E9] dark:border-[#1E2536] hover:border-[#CBD0DA] dark:hover:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#181E2E] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LayoutGrid className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                {t.nupShort}
+              </button>
+            )}
             <button
               type="button"
               onClick={onCreateBlank}
@@ -173,7 +214,7 @@ export const DropScreen: React.FC<DropScreenProps> = ({
               className="px-4 py-2 rounded-lg bg-white dark:bg-[#111520] border border-[#E2E4E9] dark:border-[#1E2536] hover:border-[#CBD0DA] dark:hover:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#181E2E] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FilePlus2 className="w-4 h-4 text-[#4B5563] dark:text-[#94A3B8]" />
-              Blank
+              {t.blank}
             </button>
             <button
               type="button"
@@ -182,7 +223,7 @@ export const DropScreen: React.FC<DropScreenProps> = ({
               className="px-4 py-2 rounded-lg bg-white dark:bg-[#111520] border border-[#E2E4E9] dark:border-[#1E2536] hover:border-[#CBD0DA] dark:hover:border-[#334155] hover:bg-[#F9FAFB] dark:hover:bg-[#181E2E] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA]" />
-              Sample
+              {t.sample}
             </button>
           </div>
         </div>

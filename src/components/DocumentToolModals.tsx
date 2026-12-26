@@ -5,6 +5,7 @@ import {
   FileCode2,
   FileText,
   ImagePlus,
+  LayoutGrid,
   Scissors,
   Wrench,
   X,
@@ -452,6 +453,7 @@ interface ExportModalProps {
   onSplitChunkZip: (opts: { filename: string; chunkSize: number }) => void;
   onExportImagesZip: (opts: { filename: string; format: 'png' | 'jpeg'; pageIndices?: number[] }) => void;
   onExportText: (opts: { filename: string; format: 'txt' | 'html' }) => void;
+  onOpenNup?: () => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -464,6 +466,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onSplitChunkZip,
   onExportImagesZip,
   onExportText,
+  onOpenNup,
 }) => {
   const [name, setName] = useState(filename);
   const [rangeStr, setRangeStr] = useState('');
@@ -642,6 +645,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 PDF to HTML
               </button>
             </div>
+
+            {onOpenNup && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  onClose();
+                  onOpenNup();
+                }}
+                className="w-full h-9 px-3 rounded-lg border border-[#2563EB]/40 bg-[#EFF6FF]/60 dark:bg-[#172554]/40 hover:bg-[#EFF6FF] dark:hover:bg-[#172554]/70 text-xs font-medium text-[#1D4ED8] dark:text-[#93C5FD] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Pages per Sheet (2 / 3 / 4 / 6 / 9)
+              </button>
+            )}
           </div>
         </div>
       </div>
