@@ -1,0 +1,6 @@
+{
+  "name": "Folio",
+  "description": "Fast, private all-in-one PDF editor to annotate, sign, merge, split, organize, watermark, and export PDFs in your browser.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
