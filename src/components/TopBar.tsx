@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Download,
+  FilePlus2,
   FileText,
   Grid2x2,
   LayoutGrid,
@@ -19,6 +20,8 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { ScrollMode, ThemeMode, ViewMode } from '../types/pdf';
+import type { ProjectSummary } from '../utils/draftStorage';
+import { ProjectsDropdown } from './ProjectsDropdown';
 
 interface TopBarProps {
   filename: string;
@@ -38,7 +41,11 @@ interface TopBarProps {
   zoom: number;
   onZoomChange: (zoom: number) => void;
   onFitWidth: () => void;
-  onOpenNew: () => void;
+  projects: ProjectSummary[];
+  activeProjectId: string | null;
+  onSelectProject: (id: string) => void;
+  onDeleteProject: (id: string) => void;
+  onNewProject: () => void;
   onOpenSearch: () => void;
   onOpenTools: () => void;
   onOpenExport: () => void;
@@ -62,7 +69,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   zoom,
   onZoomChange,
   onFitWidth,
-  onOpenNew,
+  projects,
+  activeProjectId,
+  onSelectProject,
+  onDeleteProject,
+  onNewProject,
   onOpenSearch,
   onOpenTools,
   onOpenExport,
@@ -70,18 +81,18 @@ export const TopBar: React.FC<TopBarProps> = ({
   const zoomPct = Math.round(zoom * 100);
 
   return (
-    <header className="h-14 px-2.5 md:px-4 bg-white dark:bg-[#111520] border-b border-[#E2E4E9] dark:border-[#1E2536] flex items-center justify-between gap-2 md:gap-3 shrink-0 z-30">
-      {/* Left: Brand, Sidebar Toggle, Document Name */}
-      <div className="flex items-center gap-1 md:gap-2 min-w-0">
+    <header className="h-14 px-2 sm:px-3 md:px-4 bg-white dark:bg-[#111520] border-b border-[#E2E4E9] dark:border-[#1E2536] flex items-center justify-between gap-1.5 md:gap-2.5 shrink-0 z-30">
+      {/* Left: Brand, Sidebar Toggle, Projects Dropdown, New Project, Document Name */}
+      <div className="flex items-center gap-1 md:gap-1.5 min-w-0">
         <button
           type="button"
-          onClick={onOpenNew}
-          aria-label="New or open PDF"
-          title="Open PDF"
-          className="h-9 px-1.5 sm:px-2 rounded-lg flex items-center gap-1.5 text-[#111318] dark:text-[#F1F5F9] font-bold tracking-tight hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          onClick={onNewProject}
+          aria-label="Folio home"
+          title="New project"
+          className="hidden sm:flex h-9 px-1.5 md:px-2 rounded-lg items-center gap-1.5 text-[#111318] dark:text-[#F1F5F9] font-bold tracking-tight hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <FileText className="w-4.5 h-4.5 text-[#2563EB] dark:text-[#60A5FA]" strokeWidth={2.2} />
-          <span className="hidden lg:inline text-base">Folio</span>
+          <span className="hidden xl:inline text-base">Folio</span>
         </button>
 
         {viewMode === 'edit' && (
@@ -91,7 +102,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label={sidebarOpen ? 'Hide pages' : 'Show pages'}
             aria-pressed={sidebarOpen}
             title="Pages"
-            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+            className={`h-8 w-8 sm:h-9 sm:w-9 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
               sidebarOpen
                 ? 'bg-[#EFF6FF] dark:bg-[#172554]/60 text-[#2563EB] dark:text-[#60A5FA]'
                 : 'text-[#4B5563] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536]'
@@ -101,7 +112,26 @@ export const TopBar: React.FC<TopBarProps> = ({
           </button>
         )}
 
-        <span className="hidden md:block h-5 w-px bg-[#E2E4E9] dark:bg-[#1E2536] mx-0.5 shrink-0" aria-hidden="true" />
+        <ProjectsDropdown
+          projects={projects}
+          activeProjectId={activeProjectId}
+          onSelectProject={onSelectProject}
+          onDeleteProject={onDeleteProject}
+          onNewProject={onNewProject}
+        />
+
+        <button
+          type="button"
+          onClick={onNewProject}
+          aria-label="New project"
+          title="New project"
+          className="hidden sm:flex h-9 px-2 lg:px-2.5 rounded-lg border border-[#E2E4E9] dark:border-[#242C40] bg-white dark:bg-[#181E2E] hover:bg-[#F9FAFB] dark:hover:bg-[#242C40] text-sm font-medium text-[#111318] dark:text-[#F1F5F9] items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <FilePlus2 className="w-4 h-4 text-[#2563EB] dark:text-[#60A5FA] shrink-0" />
+          <span className="hidden lg:inline">New project</span>
+        </button>
+
+        <span className="hidden 2xl:block h-5 w-px bg-[#E2E4E9] dark:bg-[#1E2536] mx-0.5 shrink-0" aria-hidden="true" />
 
         <label htmlFor="doc-filename" className="sr-only">
           Document name
@@ -112,7 +142,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           value={filename}
           onChange={(e) => onFilenameChange(e.target.value)}
           spellCheck={false}
-          className="hidden md:block w-36 xl:w-48 h-8 px-2 text-sm font-medium text-[#111318] dark:text-[#F1F5F9] bg-transparent rounded-md hover:bg-[#F3F4F6] dark:hover:bg-[#181E2E] focus:bg-[#F3F4F6] dark:focus:bg-[#181E2E] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 truncate"
+          className="hidden 2xl:block w-40 h-8 px-2 text-sm font-medium text-[#111318] dark:text-[#F1F5F9] bg-transparent rounded-md hover:bg-[#F3F4F6] dark:hover:bg-[#181E2E] focus:bg-[#F3F4F6] dark:focus:bg-[#181E2E] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 truncate"
         />
       </div>
 
@@ -200,7 +230,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={() => onScrollModeChange(scrollMode === 'single' ? 'scroll' : 'single')}
               aria-label={scrollMode === 'single' ? 'Continuous scroll view' : 'Single page view'}
               title={scrollMode === 'single' ? 'Continuous scroll' : 'Single page'}
-              className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+              className={`hidden sm:flex h-8 w-8 rounded-lg items-center justify-center transition-colors cursor-pointer ${
                 scrollMode === 'scroll'
                   ? 'bg-[#EFF6FF] dark:bg-[#172554]/60 text-[#2563EB] dark:text-[#60A5FA]'
                   : 'text-[#4B5563] dark:text-[#94A3B8] hover:bg-[#F3F4F6] dark:hover:bg-[#1E2536]'

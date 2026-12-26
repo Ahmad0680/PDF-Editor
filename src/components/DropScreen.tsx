@@ -11,12 +11,17 @@ import {
   Upload,
 } from 'lucide-react';
 import type { ThemeMode } from '../types/pdf';
+import type { ProjectSummary } from '../utils/draftStorage';
+import { ProjectsDropdown } from './ProjectsDropdown';
 
 interface DropScreenProps {
   onOpenFiles: (files: FileList | File[], mode: 'open' | 'merge' | 'images') => void;
   onCreateBlank: () => void;
   onLoadSample: () => void;
   onOpenTextToPdf: () => void;
+  projects: ProjectSummary[];
+  onSelectProject: (id: string) => void;
+  onDeleteProject: (id: string) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   loading: boolean;
@@ -28,6 +33,9 @@ export const DropScreen: React.FC<DropScreenProps> = ({
   onCreateBlank,
   onLoadSample,
   onOpenTextToPdf,
+  projects,
+  onSelectProject,
+  onDeleteProject,
   theme,
   onToggleTheme,
   loading,
@@ -70,11 +78,22 @@ export const DropScreen: React.FC<DropScreenProps> = ({
       }}
       onDrop={handleDrop}
     >
-      <header className="h-14 px-6 border-b border-[#E2E4E9] dark:border-[#1E2536] bg-white dark:bg-[#111520] flex items-center justify-between gap-8 shrink-0">
-        <span className="text-lg font-bold tracking-tight text-[#111318] dark:text-[#F1F5F9] whitespace-nowrap shrink-0 flex items-center gap-2">
-          <FileText className="w-5 h-5 text-[#2563EB] dark:text-[#60A5FA]" strokeWidth={2.2} />
-          Folio
-        </span>
+      <header className="h-14 px-4 sm:px-6 border-b border-[#E2E4E9] dark:border-[#1E2536] bg-white dark:bg-[#111520] flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-3">
+          <span className="text-lg font-bold tracking-tight text-[#111318] dark:text-[#F1F5F9] whitespace-nowrap shrink-0 flex items-center gap-2">
+            <FileText className="w-5 h-5 text-[#2563EB] dark:text-[#60A5FA]" strokeWidth={2.2} />
+            Folio
+          </span>
+          {projects.length > 0 && (
+            <ProjectsDropdown
+              projects={projects}
+              activeProjectId={null}
+              onSelectProject={onSelectProject}
+              onDeleteProject={onDeleteProject}
+              onNewProject={() => triggerInput('application/pdf,.pdf', true, 'open')}
+            />
+          )}
+        </div>
         <button
           type="button"
           onClick={onToggleTheme}

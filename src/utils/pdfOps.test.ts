@@ -34,6 +34,12 @@ import {
   DEFAULT_WATERMARK,
   inspectPdfSource,
 } from './pdfEngine';
+import {
+  formatSavedAt,
+  removeProjectSummary,
+  upsertProjectSummary,
+  type ProjectSummary,
+} from './draftStorage';
 import type { Annotation, DocumentSnapshot, PdfPageItem } from '../types/pdf';
 
 test('normalizeRotation wraps negative and large angles to 0/90/180/270', () => {
@@ -269,5 +275,28 @@ test('containsBengali, computeSplitChunks, computeCroppedBoxPt, reorderAnnotatio
   const txtDoc = await PDFDocument.load(txtPdf);
   assert.equal(txtDoc.getPageCount(), 1);
   assert.equal(txtDoc.getTitle(), 'Notes');
+});
+
+test('multi-project summary helpers upsert, sort newest-first, remove, and format time', () => {
+  const base: ProjectSummary[] = [
+    { id: 'p1', filename: 'alpha', pageCount: 2, editCount: 0, savedAt: 1000 },
+    { id: 'p2', filename: 'beta', pageCount: 5, editCount: 3, savedAt: 2000 },
+  ];
+  const updated = upsertProjectSummary(base, {
+    id: 'p1',
+    filename: 'alpha-v2',
+    pageCount: 3,
+    editCount: 1,
+    savedAt: 3000,
+  });
+  assert.deepEqual(updated.map((p) => p.id), ['p1', 'p2']);
+  assert.equal(updated[0].filename, 'alpha-v2');
+
+  const removed = removeProjectSummary(updated, 'p2');
+  assert.deepEqual(removed.map((p) => p.id), ['p1']);
+
+  assert.equal(formatSavedAt(10_000, 15_000), 'Just now');
+  assert.equal(formatSavedAt(0, 120_000), '2m ago');
+  assert.equal(formatSavedAt(0, 7_200_000), '2h ago');
 });
 

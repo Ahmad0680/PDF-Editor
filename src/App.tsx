@@ -52,7 +52,15 @@ import {
   renderPageToCanvas,
   searchDocumentText,
 } from './utils/pdfRenderer';
-import { loadActiveDraft, saveActiveDraft } from './utils/draftStorage';
+import {
+  deleteProject,
+  getActiveProjectId,
+  listProjects,
+  loadProject,
+  saveProject,
+  setActiveProjectId as persistActiveProjectId,
+  type ProjectSummary,
+} from './utils/draftStorage';
 import { DropScreen } from './components/DropScreen';
 import { TopBar } from './components/TopBar';
 import { ToolRail } from './components/ToolRail';
@@ -164,6 +172,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [draftHydrated, setDraftHydrated] = useState(false);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -284,14 +294,16 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [searchOpen, searchQuery, doc.pages, sources, hasDocument]);
 
-  // Auto-save active draft to IndexedDB (survives browser reloads even for multi-MB PDFs)
+  // Auto-save active project to IndexedDB (survives browser reloads even for multi-MB PDFs)
   useEffect(() => {
-    if (!draftHydrated || !hasDocument) return;
+    if (!draftHydrated || !hasDocument || !activeProjectId) return;
     const timer = window.setTimeout(() => {
-      saveActiveDraft(filename, activePageId, doc, sources);
+      saveProject(activeProjectId, filename, activePageId, doc, sources).then((next) => {
+        if (next.length > 0) setProjects(next);
+      });
     }, 650);
     return () => window.clearTimeout(timer);
-  }, [draftHydrated, hasDocument, filename, activePageId, doc, sources]);
+  }, [draftHydrated, hasDocument, activeProjectId, filename, activePageId, doc, sources]);
 
   const commit = useCallback((updater: (prev: DocumentSnapshot) => DocumentSnapshot) => {
     setHistory((h) => pushHistory(h, updater(h.present)));
@@ -313,31 +325,120 @@ export default function App() {
     [activePage]
   );
 
+  const flushCurrentProject = useCallback(async () => {
+    if (hasDocument && activeProjectId) {
+      const next = await saveProject(activeProjectId, filename, activePageId, doc, sources, false);
+      if (next.length > 0) setProjects(next);
+    }
+  }, [hasDocument, activeProjectId, filename, activePageId, doc, sources]);
+
+  const resetToDropScreen = useCallback(async () => {
+    clearPdfRendererCache();
+    setSources(new Map());
+    setHistory({ past: [], present: EMPTY_SNAPSHOT, future: [] });
+    setFilename('document');
+    setActivePageId('');
+    setSelectedAnnId(null);
+    setActiveProjectId(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchMatches([]);
+    setViewMode('edit');
+    setActiveTool('select');
+    setError(null);
+    await persistActiveProjectId(null);
+  }, []);
+
+  const handleNewProject = useCallback(async () => {
+    await flushCurrentProject();
+    await resetToDropScreen();
+  }, [flushCurrentProject, resetToDropScreen]);
+
+  const handleSwitchProject = useCallback(
+    async (targetId: string) => {
+      if (targetId === activeProjectId && hasDocument) return;
+      setLoading(true);
+      setError(null);
+      try {
+        await flushCurrentProject();
+        const saved = await loadProject(targetId);
+        if (!saved) {
+          const next = await deleteProject(targetId);
+          setProjects(next);
+          showToast('Project unavailable');
+          return;
+        }
+        clearPdfRendererCache();
+        setSources(new Map(saved.sources));
+        setHistory({
+          past: [],
+          present: {
+            ...saved.snapshot,
+            watermark: { ...DEFAULT_WATERMARK, ...saved.snapshot.watermark },
+            pageNumbers: { ...DEFAULT_PAGE_NUMBERS, ...saved.snapshot.pageNumbers },
+          },
+          future: [],
+        });
+        setFilename(saved.filename || 'document');
+        setActivePageId(saved.activePageId || saved.snapshot.pages[0].id);
+        setActiveProjectId(targetId);
+        setSelectedAnnId(null);
+        setSearchOpen(false);
+        setViewMode('edit');
+        setActiveTool('select');
+        await persistActiveProjectId(targetId);
+        requestAnimationFrame(() => {
+          const vpW = window.innerWidth >= 900 ? window.innerWidth - 260 : window.innerWidth - 32;
+          const firstW = getDisplayedPageSize(saved.snapshot.pages[0]).width;
+          setZoom(clamp(+(Math.min(vpW, 760) / firstW).toFixed(2), 0.45, 1.15));
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeProjectId, hasDocument, flushCurrentProject, showToast]
+  );
+
+  const handleDeleteProject = useCallback(
+    async (targetId: string) => {
+      const next = await deleteProject(targetId);
+      setProjects(next);
+      if (targetId === activeProjectId) {
+        await resetToDropScreen();
+      }
+      showToast('Project removed');
+    },
+    [activeProjectId, resetToDropScreen, showToast]
+  );
+
   const loadSample = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
+      await flushCurrentProject();
       clearPdfRendererCache();
       const bytes = await createSamplePdfBytes();
       const sourceKey = createId('src');
       const pages = await inspectPdfSource(bytes, sourceKey);
-      setSources(new Map([[sourceKey, bytes]]));
-      setHistory({
-        past: [],
-        present: {
-          pages,
-          annotations: [],
-          watermark: DEFAULT_WATERMARK,
-          pageNumbers: DEFAULT_PAGE_NUMBERS,
-          metadata: { title: 'Quarterly Project Brief', author: '', subject: '', keywords: '' },
-        },
-        future: [],
-      });
+      const nextSources = new Map([[sourceKey, bytes]]);
+      const nextSnap: DocumentSnapshot = {
+        pages,
+        annotations: [],
+        watermark: DEFAULT_WATERMARK,
+        pageNumbers: DEFAULT_PAGE_NUMBERS,
+        metadata: { title: 'Quarterly Project Brief', author: '', subject: '', keywords: '' },
+      };
+      const newProjId = createId('proj');
+      setSources(nextSources);
+      setHistory({ past: [], present: nextSnap, future: [] });
       setFilename('product-launch-plan');
       setActivePageId(pages[0]?.id ?? '');
+      setActiveProjectId(newProjId);
       setSelectedAnnId(null);
       setViewMode('edit');
       setActiveTool('select');
+      const updated = await saveProject(newProjId, 'product-launch-plan', pages[0]?.id ?? '', nextSnap, nextSources);
+      if (updated.length > 0) setProjects(updated);
       requestAnimationFrame(() => {
         const vpW = window.innerWidth >= 900 ? window.innerWidth - 260 : window.innerWidth - 32;
         setZoom(clamp(+(Math.min(vpW, 760) / A4_PT.width).toFixed(2), 0.45, 1.15));
@@ -347,17 +448,22 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [flushCurrentProject]);
 
-  // Restore saved IndexedDB draft on first boot (unless ?autostart=1 opens fresh sample)
+  // Restore saved IndexedDB projects & active draft on first boot (unless ?autostart=1 opens fresh sample)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-      loadSample().finally(() => setDraftHydrated(true));
+      listProjects()
+        .then((list) => setProjects(list))
+        .finally(() => loadSample().finally(() => setDraftHydrated(true)));
       return;
     }
-    loadActiveDraft()
-      .then((saved) => {
+    Promise.all([listProjects(), getActiveProjectId()])
+      .then(async ([list, activeId]) => {
+        setProjects(list);
+        if (!activeId) return;
+        const saved = await loadProject(activeId);
         if (saved && saved.snapshot.pages.length > 0) {
           setSources(new Map(saved.sources));
           setHistory({
@@ -371,6 +477,7 @@ export default function App() {
           });
           setFilename(saved.filename || 'document');
           setActivePageId(saved.activePageId || saved.snapshot.pages[0].id);
+          setActiveProjectId(activeId);
           requestAnimationFrame(() => {
             const vpW = window.innerWidth >= 900 ? window.innerWidth - 260 : window.innerWidth - 32;
             const firstW = getDisplayedPageSize(saved.snapshot.pages[0]).width;
@@ -386,6 +493,7 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
+      await flushCurrentProject();
       clearPdfRendererCache();
       const bytes = await createBlankPdfBytes(A4_PT.width, A4_PT.height, 1);
       const sourceKey = createId('src');
@@ -398,30 +506,32 @@ export default function App() {
           rotation: 0,
         },
       ];
-      setSources(new Map([[sourceKey, bytes]]));
-      setHistory({
-        past: [],
-        present: {
-          pages,
-          annotations: [],
-          watermark: DEFAULT_WATERMARK,
-          pageNumbers: DEFAULT_PAGE_NUMBERS,
-          metadata: DEFAULT_METADATA,
-        },
-        future: [],
-      });
+      const nextSources = new Map([[sourceKey, bytes]]);
+      const nextSnap: DocumentSnapshot = {
+        pages,
+        annotations: [],
+        watermark: DEFAULT_WATERMARK,
+        pageNumbers: DEFAULT_PAGE_NUMBERS,
+        metadata: DEFAULT_METADATA,
+      };
+      const newProjId = createId('proj');
+      setSources(nextSources);
+      setHistory({ past: [], present: nextSnap, future: [] });
       setFilename('untitled');
       setActivePageId(pages[0].id);
+      setActiveProjectId(newProjId);
       setSelectedAnnId(null);
       setViewMode('edit');
       setActiveTool('text');
+      const updated = await saveProject(newProjId, 'untitled', pages[0].id, nextSnap, nextSources);
+      if (updated.length > 0) setProjects(updated);
       requestAnimationFrame(() => setZoom(window.innerWidth < 640 ? 0.58 : 1));
     } catch {
       setError('Could not create blank PDF.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [flushCurrentProject]);
 
   const openFiles = useCallback(
     async (fileList: FileList | File[], mode: 'open' | 'merge' | 'images') => {
@@ -465,24 +575,27 @@ export default function App() {
         }
 
         if (mode === 'open' || !hasDocument) {
+          await flushCurrentProject();
           clearPdfRendererCache();
+          const nextSnap: DocumentSnapshot = {
+            pages: newPages,
+            annotations: [],
+            watermark: DEFAULT_WATERMARK,
+            pageNumbers: DEFAULT_PAGE_NUMBERS,
+            metadata: DEFAULT_METADATA,
+          };
+          const newProjId = createId('proj');
+          const nextName = firstTitle || 'document';
           setSources(nextSources);
-          setHistory({
-            past: [],
-            present: {
-              pages: newPages,
-              annotations: [],
-              watermark: DEFAULT_WATERMARK,
-              pageNumbers: DEFAULT_PAGE_NUMBERS,
-              metadata: DEFAULT_METADATA,
-            },
-            future: [],
-          });
-          setFilename(firstTitle || 'document');
+          setHistory({ past: [], present: nextSnap, future: [] });
+          setFilename(nextName);
           setActivePageId(newPages[0].id);
+          setActiveProjectId(newProjId);
           setSelectedAnnId(null);
           setViewMode('edit');
           setActiveTool('select');
+          const updated = await saveProject(newProjId, nextName, newPages[0].id, nextSnap, nextSources);
+          if (updated.length > 0) setProjects(updated);
           requestAnimationFrame(() => {
             const vpW = window.innerWidth >= 900 ? window.innerWidth - 260 : window.innerWidth - 32;
             const targetW = getDisplayedPageSize(newPages[0]).width;
@@ -502,7 +615,7 @@ export default function App() {
         setLoading(false);
       }
     },
-    [sources, hasDocument, commit, showToast]
+    [sources, hasDocument, flushCurrentProject, commit, showToast]
   );
 
   const handleTextToPdf = useCallback(
@@ -513,22 +626,26 @@ export default function App() {
         const sourceKey = createId('txtpdf');
         const newPages = await inspectPdfSource(bytes, sourceKey);
         if (opts.mode === 'replace' || !hasDocument) {
+          await flushCurrentProject();
           clearPdfRendererCache();
-          setSources(new Map([[sourceKey, bytes]]));
-          setHistory({
-            past: [],
-            present: {
-              pages: newPages,
-              annotations: [],
-              watermark: DEFAULT_WATERMARK,
-              pageNumbers: DEFAULT_PAGE_NUMBERS,
-              metadata: { ...DEFAULT_METADATA, title: opts.title },
-            },
-            future: [],
-          });
-          setFilename(opts.title.trim() || 'text-document');
+          const nextSources = new Map([[sourceKey, bytes]]);
+          const nextSnap: DocumentSnapshot = {
+            pages: newPages,
+            annotations: [],
+            watermark: DEFAULT_WATERMARK,
+            pageNumbers: DEFAULT_PAGE_NUMBERS,
+            metadata: { ...DEFAULT_METADATA, title: opts.title },
+          };
+          const newProjId = createId('proj');
+          const nextName = opts.title.trim() || 'text-document';
+          setSources(nextSources);
+          setHistory({ past: [], present: nextSnap, future: [] });
+          setFilename(nextName);
           setActivePageId(newPages[0].id);
+          setActiveProjectId(newProjId);
           setViewMode('edit');
+          const updated = await saveProject(newProjId, nextName, newPages[0].id, nextSnap, nextSources);
+          if (updated.length > 0) setProjects(updated);
           showToast('PDF created');
         } else {
           setSources((prev) => {
@@ -545,7 +662,7 @@ export default function App() {
         setLoading(false);
       }
     },
-    [hasDocument, commit, showToast]
+    [hasDocument, flushCurrentProject, commit, showToast]
   );
 
   const promptFilePicker = useCallback(
@@ -1017,6 +1134,9 @@ export default function App() {
           onCreateBlank={createBlank}
           onLoadSample={loadSample}
           onOpenTextToPdf={() => setTextToPdfOpen(true)}
+          projects={projects}
+          onSelectProject={handleSwitchProject}
+          onDeleteProject={handleDeleteProject}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           loading={loading}
@@ -1063,9 +1183,11 @@ export default function App() {
         zoom={zoom}
         onZoomChange={setZoom}
         onFitWidth={() => fitWidth()}
-        onOpenNew={() =>
-          promptFilePicker('application/pdf,.pdf', true, (files) => openFiles(files, 'open'))
-        }
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onSelectProject={handleSwitchProject}
+        onDeleteProject={handleDeleteProject}
+        onNewProject={handleNewProject}
         onOpenSearch={() => setSearchOpen((v) => !v)}
         onOpenTools={() => setToolsOpen(true)}
         onOpenExport={() => setExportOpen(true)}
